@@ -1,0 +1,226 @@
+package com.example.pet_gloopie.model
+
+/**
+ * Core domain models, enums, and immutable UI state containers for the Gloopie Pet App.
+ *
+ * Design philosophy (matching the prototype-exploration phase):
+ * - Everything uses clean immutable data classes so Jetpack Compose UI state updates
+ *   predictably without hidden mutation bugs.
+ * - Nothing hardcodes Palworld-specific animation clip names; instead, [PetActionState]
+ *   represents semantic behaviors that [com.example.pet_gloopie.animation.AnimationClipMapper]
+ *   matches dynamically against whatever skeletal animations a `.glb` provides.
+ */
+
+/**
+ * Identifies the three selectable 3D rendering / architecture prototypes built into this app.
+ *
+ * Having all three side by side lets us test trade-offs directly on a physical Android phone
+ * before deciding which branch to keep and which to prune:
+ * 1. [PET_WORLD]: Multi-asset Filament diorama combining Pal + Scenic Environment + 3D Props
+ *    + touch care loop + dynamic day/night lighting.
+ * 2. [FILAMENT_STUDIO]: Direct Google Filament `ModelViewer` inspector with runtime
+ *    `MaterialBuilder` custom shader overrides (Toon/Rim/Holo), timeline scrubbing, crossfading,
+ *    and deep mesh/skeleton diagnostics.
+ * 3. [SCENEVIEW_COMPOSE]: Declarative Jetpack Compose wrapper (`io.github.sceneview:sceneview`)
+ *    demonstrating Compose-native 3D node management for comparison against direct Filament.
+ */
+enum class RendererPrototypeMode(
+    val title: String,
+    val shortBadge: String,
+    val description: String,
+) {
+    PET_WORLD(
+        title = "Pet World",
+        shortBadge = "World",
+        description = "Multi-asset Filament diorama + care stats + interactive props",
+    ),
+    FILAMENT_STUDIO(
+        title = "Filament Studio",
+        shortBadge = "Studio",
+        description = "Direct Filament gltfio viewer + runtime shaders + clip inspector",
+    ),
+    SCENEVIEW_COMPOSE(
+        title = "SceneView DSL",
+        shortBadge = "SceneView",
+        description = "Declarative Compose SceneView 4.x prototype for side-by-side comparison",
+    ),
+}
+
+/**
+ * Shading / material overrides available in the direct Filament prototypes.
+ *
+ * - [PBR_NATIVE]: Renders the `.glb` with its original glTF physically-based materials unmodified.
+ * - [TOON_CEL]: Replaces surface materials at runtime using `filamat-android`'s `MaterialBuilder`
+ *   to quantize lighting into crisp anime/Palworld-inspired cel-shaded bands (vertex colors
+ *   or tinted palette preserved via parameters).
+ * - [COZY_RIM_GLOW]: Soft lit look with warm studio rim/accent tint.
+ * - [AQUA_HOLO]: Translucent-style stylized cyan/magenta sci-fi debug shader for inspecting
+ *   mesh silhouettes and normals.
+ */
+enum class ShaderVisualMode(
+    val label: String,
+    val subtitle: String,
+) {
+    PBR_NATIVE("PBR Native", "Original glTF materials & textures"),
+    TOON_CEL("Toon Cel", "Stepped anime lighting via runtime MaterialBuilder"),
+    COZY_RIM_GLOW("Warm Rim", "Soft cozy rim highlight tint"),
+    AQUA_HOLO("Aqua Holo", "Stylized silhouette & fresnel inspection look"),
+}
+
+/**
+ * Lighting & time-of-day presets controlling directional sun elevation, sky gradient,
+ * and indirect ambient light intensity.
+ */
+enum class TimeOfDayMode(
+    val label: String,
+) {
+    AUTO_SYSTEM("Auto (Clock)"),
+    MORNING("Morning"),
+    AFTERNOON("Daylight"),
+    GOLDEN_HOUR("Sunset"),
+    STARLIGHT_NIGHT("Night"),
+}
+
+/**
+ * Semantic pet actions / animation categories.
+ *
+ * These are intentionally decoupled from exact `.glb` animation names because Palworld
+ * export clip names (e.g., `AS_OctopusGirl_Idle`, `Idle`, `Idle_Primo`) vary by model
+ * and Blender export conventions.
+ */
+enum class PetActionState(
+    val label: String,
+    val shouldLoopInGame: Boolean,
+) {
+    IDLE("Idle", true),
+    WALK("Walk / Roam", true),
+    HAPPY("Happy / Joy", false),
+    EAT("Eat / Munch", false),
+    SLEEP("Sleep / Rest", true),
+    PLAY("Play / Dance", false),
+    WAVE("Wave / Greet", false),
+    SPLASH("Aqua Splash", false),
+}
+
+/**
+ * High-level care interactions the user can trigger in Pet World mode.
+ */
+enum class PetInteraction(
+    val label: String,
+    val targetActionState: PetActionState,
+    val propAssetPath: String? = null,
+) {
+    PET("Pet", PetActionState.HAPPY, null),
+    FEED("Feed", PetActionState.EAT, "placeholders/prop_berry_placeholder.glb"),
+    PLAY("Play", PetActionState.PLAY, "placeholders/prop_ball_placeholder.glb"),
+    NAP("Nap", PetActionState.SLEEP, null),
+    WAVE("Wave", PetActionState.WAVE, null),
+    SPLASH("Splash", PetActionState.SPLASH, null),
+}
+
+/**
+ * Describes a selectable Pal model (either real dropped-in Palworld `.glb`,
+ * built-in animated placeholder `.glb`, or user-imported `.glb` from device storage).
+ */
+data class PalAssetOption(
+    val id: String,
+    val displayName: String,
+    val internalCodename: String,
+    val assetPath: String?,
+    val localFilePath: String?,
+    val iconAssetPath: String?,
+    val isPlaceholder: Boolean,
+    val isUserImported: Boolean,
+    val accentHex: Long,
+    val tagline: String,
+)
+
+/**
+ * Describes a selectable 3D scenic environment diorama.
+ *
+ * Notice [glbAssetPath] can be null for minimal/studio void modes where we only render
+ * the sky gradient and subtle ground shadow/grid instead of a heavy diorama mesh.
+ */
+data class EnvironmentOption(
+    val id: String,
+    val displayName: String,
+    val glbAssetPath: String?,
+    val isPlaceholder: Boolean,
+    val backgroundTopHex: Long,
+    val backgroundBottomHex: Long,
+    val description: String,
+)
+
+/**
+ * Metadata for a single skeletal animation clip discovered dynamically inside a loaded `.glb`.
+ */
+data class AnimationClipInfo(
+    val index: Int,
+    val name: String,
+    val durationSeconds: Float,
+    val suggestedState: PetActionState?,
+    val loopByDefault: Boolean,
+)
+
+/**
+ * Runtime diagnostics reported by whichever 3D renderer is currently active.
+ * Useful during asset prep (checking polygon/entity counts, bone counts, morph targets,
+ * bounding sizes for Unreal cm-vs-m scaling, and any load errors).
+ */
+data class ModelDiagnostics(
+    val sourceLabel: String = "None",
+    val isPlaceholder: Boolean = true,
+    val entityCount: Int = 0,
+    val renderableCount: Int = 0,
+    val animationCount: Int = 0,
+    val jointCount: Int = 0,
+    val morphTargetCount: Int = 0,
+    val boundingExtentMeters: Float = 0f,
+    val clipNames: List<String> = emptyList(),
+    val loadDurationMs: Long = 0L,
+    val errorMessage: String? = null,
+)
+
+/**
+ * Persistent virtual-pet stats stored on-device via Jetpack DataStore.
+ * All stat meters are clamped to `[0f, 100f]`.
+ */
+data class PetStats(
+    val hunger: Float = 78f,
+    val mood: Float = 84f,
+    val energy: Float = 88f,
+    val affection: Float = 45f,
+    val cleanliness: Float = 90f,
+    val xp: Int = 0,
+    val level: Int = 1,
+    val totalInteractions: Int = 0,
+    val isSleeping: Boolean = false,
+    val lastUpdatedEpochMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Playback settings used by the Viewer / Studio controls and shared across prototypes.
+ */
+data class PlaybackConfig(
+    val selectedClipIndex: Int = 0,
+    val isPlaying: Boolean = true,
+    val loopEnabled: Boolean = true,
+    val playbackSpeed: Float = 1.0f,
+    val crossFadeDurationSec: Float = 0.28f,
+    val manualNormalizedTime: Float? = null,
+    val autoTurntable: Boolean = false,
+    val modelYawDegrees: Float = 0f,
+    val modelScaleMultiplier: Float = 1.0f,
+)
+
+/**
+ * Metadata for a captured PNG snapshot from the 3D viewport via Android's `PixelCopy`.
+ */
+data class CapturedSnapshot(
+    val id: String,
+    val filePath: String,
+    val fileName: String,
+    val timestampEpochMs: Long,
+    val palName: String,
+    val prototypeMode: RendererPrototypeMode,
+)

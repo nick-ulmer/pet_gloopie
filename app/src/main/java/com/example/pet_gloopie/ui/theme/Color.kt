@@ -2,10 +2,20 @@ package com.example.pet_gloopie.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val Purple80 = Color(0xFFD0BCFF)
-val PurpleGrey80 = Color(0xFFCCC2DC)
-val Pink80 = Color(0xFFEFB8C8)
+// Primary aquatic Gloopie palette
+val AquaPrimary = Color(0xFF38B6FF)
+val AquaDeep = Color(0xFF0A4B78)
+val AquaSoft = Color(0xFF9EE3FF)
 
-val Purple40 = Color(0xFF6650a4)
-val PurpleGrey40 = Color(0xFF625b71)
-val Pink40 = Color(0xFF7D5260)
+// Secondary Primo coral-magenta accent
+val CoralPrimo = Color(0xFFFF5E9A)
+val CoralSoft = Color(0xFFFFC2DA)
+
+// Tertiary sunlit gold / aqua-mint accents
+val SunnyGold = Color(0xFFFFD54F)
+val SeafoamMint = Color(0xFF4BE0B8)
+
+// Dark glassmorphism surfaces used over the live 3D viewport
+val DeepOceanBg = Color(0xFF0C1524)
+val OceanSurface = Color(0xFF152238)
+val OceanSurfaceVariant = Color(0xFF1E304F)

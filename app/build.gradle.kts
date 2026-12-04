@@ -27,12 +27,22 @@ android {
             }
         }
     }
+
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        // SceneView 4.x targets Java 21 bytecode; aligning Java & Kotlin to 21 ensures
+        // compatibility with both SceneView 4.79.0 and modern Filament AARs.
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
     }
+
     buildFeatures {
         compose = true
+    }
+
+    androidResources {
+        // Prevent AAPT from compressing binary 3D/shader/lighting assets so Filament and
+        // SceneView can memory-map or stream them rapidly without decompression overhead.
+        noCompress += listOf("glb", "gltf", "ktx", "filamat")
     }
 }
 
@@ -40,11 +50,24 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+
+    // 3D Rendering Engines (kept side-by-side across prototypes so we can compare & prune):
+    // 1) Direct Google Filament (Engine, ModelViewer, gltfio, filament-utils, runtime filamat shaders)
+    implementation(libs.filament.android)
+    implementation(libs.filament.utils.android)
+    implementation(libs.gltfio.android)
+    implementation(libs.filamat.android)
+    // 2) Declarative SceneView Compose wrapper built atop Filament 1.77.3
+    implementation(libs.sceneview)
+
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

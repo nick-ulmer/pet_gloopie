@@ -1,0 +1,86 @@
+package com.example.pet_gloopie
+
+import com.example.pet_gloopie.animation.AnimationClipMapper
+import com.example.pet_gloopie.model.PetActionState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AnimationClipMapperTest {
+
+    @Test
+    fun mapsGloopiePlaceholderClipNamesToExpectedStates() {
+        val names = listOf(
+            "Idle",
+            "Walk",
+            "Happy_Jump",
+            "Eat_Snack",
+            "Sleep_Curl",
+            "Wave_Greeting",
+            "Aqua_Splash",
+        )
+        val catalog = AnimationClipMapper.buildClipCatalog(names, List(names.size) { 1.5f })
+
+        assertEquals(0, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.IDLE))
+        assertEquals(1, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WALK))
+        assertEquals(2, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.HAPPY))
+        assertEquals(3, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT))
+        assertEquals(4, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SLEEP))
+        assertEquals(5, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WAVE))
+        assertEquals(6, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SPLASH))
+    }
+
+    @Test
+    fun mapsPrimoAndUnrealStyleNamingVariantsDynamically() {
+        val primoNames = listOf(
+            "AS_OctopusGirl_Idle_Primo",
+            "AS_OctopusGirl_Walk_Primo",
+            "Joy_Dance",
+            "Snack_Munch",
+            "Nap_Drift",
+            "Cheer_Wave",
+            "Bubble_Burst",
+        )
+        val catalog = AnimationClipMapper.buildClipCatalog(primoNames, List(primoNames.size) { 2.0f })
+
+        assertEquals(0, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.IDLE))
+        assertEquals(1, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WALK))
+        assertEquals(2, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.PLAY))
+        assertEquals(3, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT))
+        assertEquals(4, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SLEEP))
+        assertEquals(5, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WAVE))
+        assertEquals(6, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SPLASH))
+    }
+
+    @Test
+    fun manualOverrideTakesPrecedenceOverKeywordHeuristic() {
+        val names = listOf("Idle", "Walk", "Bubble_Burst")
+        val catalog = AnimationClipMapper.buildClipCatalog(names, listOf(2f, 1.2f, 1.5f))
+
+        val resolved = AnimationClipMapper.resolveClipIndexForState(
+            clips = catalog,
+            targetState = PetActionState.HAPPY,
+            manualOverrides = mapOf(PetActionState.HAPPY to "Bubble_Burst"),
+        )
+        assertEquals(2, resolved)
+    }
+
+    @Test
+    fun determinesLoopDefaultsCorrectly() {
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_Idle"))
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("Sleep_Curl"))
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("Walk_Primo"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("Aqua_Splash"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("Happy_Jump"))
+    }
+
+    @Test
+    fun fallsBackGracefullyOnUnknownClipNames() {
+        val catalog = AnimationClipMapper.buildClipCatalog(listOf("AnimA", "AnimB"), listOf(1f, 1f))
+        val idx = AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT)
+        assertNotNull(idx)
+        assertEquals(0, idx)
+    }
+}

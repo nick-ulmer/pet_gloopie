@@ -4,44 +4,23 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import com.example.pet_gloopie.ui.GloopieApp
 import com.example.pet_gloopie.ui.theme.Pet_gloopieTheme
 
+/**
+ * Main portrait entry activity for the Gloopie Virtual Pet & 3D Viewer prototype app.
+ *
+ * Hosts [GloopieApp] edge-to-edge so the 3D Filament / SceneView viewport fills the entire
+ * phone screen while floating Material 3 HUD controls sit inside safe system-bar insets.
+ */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            Pet_gloopieTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+            Pet_gloopieTheme(darkTheme = true) {
+                GloopieApp()
             }
         }
-    }
-}
-
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    Pet_gloopieTheme {
-        Greeting("Android")
     }
 }

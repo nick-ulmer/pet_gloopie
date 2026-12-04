@@ -1,58 +1,58 @@
 package com.example.pet_gloopie.ui.theme
 
-import android.app.Activity
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+private val GloopieDarkColorScheme = darkColorScheme(
+    primary = AquaPrimary,
+    onPrimary = Color(0xFF03233A),
+    primaryContainer = AquaDeep,
+    onPrimaryContainer = AquaSoft,
+    secondary = CoralPrimo,
+    onSecondary = Color(0xFF3F001D),
+    secondaryContainer = Color(0xFF5D1333),
+    onSecondaryContainer = CoralSoft,
+    tertiary = SeafoamMint,
+    onTertiary = Color(0xFF00382B),
+    background = DeepOceanBg,
+    onBackground = Color(0xFFF0F6FF),
+    surface = OceanSurface,
+    onSurface = Color(0xFFF0F6FF),
+    surfaceVariant = OceanSurfaceVariant,
+    onSurfaceVariant = Color(0xFFBBD0EC),
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
+private val GloopieLightColorScheme = lightColorScheme(
+    primary = Color(0xFF0077C2),
     onPrimary = Color.White,
+    primaryContainer = Color(0xFFD0EEFF),
+    onPrimaryContainer = Color(0xFF002642),
+    secondary = Color(0xFFD63070),
     onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+    secondaryContainer = Color(0xFFFFD8E6),
+    onSecondaryContainer = Color(0xFF4A0020),
+    tertiary = Color(0xFF00876C),
+    background = Color(0xFFF3F9FF),
+    onBackground = Color(0xFF0F1D2E),
+    surface = Color.White,
+    onSurface = Color(0xFF0F1D2E),
+    surfaceVariant = Color(0xFFE3EEF9),
+    onSurfaceVariant = Color(0xFF3E526B),
 )
 
 @Composable
 fun Pet_gloopieTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
-    content: @Composable () -> Unit
+    darkTheme: Boolean = true,
+    content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
+    val colorScheme = if (darkTheme) GloopieDarkColorScheme else GloopieLightColorScheme
 
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
-        content = content
+        content = content,
     )
 }

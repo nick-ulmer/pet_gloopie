@@ -13,3 +13,18 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Extracted Palworld game assets and raw Unreal exports (personal use only; never commit)
+app/src/main/assets/pals/**
+!app/src/main/assets/pals/README_DROP_ASSETS_HERE.txt
+app/src/main/assets/environments/custom/**
+raw_exports/
+*.uasset
+*.uexp
+*.ubulk
+*.uemodel
+*.ueanim
+*.psk
+*.psa
+*.usmap
+
