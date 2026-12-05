@@ -106,12 +106,10 @@ fun FilamentStudioViewport(
         val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK).apply {
             isOpaque = true
         }
-        // Explicitly frame the unit-cube model at origin (0, 0.15, 0) instead of ModelViewer's
-        // default (0, 0, -4) so turntable rotation pivots cleanly in place and Gloopie stays
-        // framed in the open portrait area above the bottom Studio dock.
+        // Frame the unit-cube model cleanly above the Studio dock with comfortable tentacle margin
         val manipulator = Manipulator.Builder()
-            .targetPosition(0f, -0.22f, 0f)
-            .orbitHomePosition(0.35f, 0.85f, 4.2f)
+            .targetPosition(0f, -0.32f, 0f)
+            .orbitHomePosition(0.35f, 1.05f, 6.2f)
             .orbitSpeed(0.008f, 0.008f)
             .zoomSpeed(0.04f)
             .build(Manipulator.Mode.ORBIT)
@@ -245,7 +243,7 @@ fun FilamentStudioViewport(
             holder.shaderLib.clearCapturedMaterials()
             holder.modelViewer.destroyModel()
             holder.modelViewer.loadModelGlb(buffer)
-            holder.modelViewer.transformToUnitCube(Float3(0f, 0.18f, 0f))
+            holder.modelViewer.transformToUnitCube(Float3(0f, 0.20f, 0f))
             holder.captureBaseTransform()
             holder.resetAnimationClock()
 
@@ -414,6 +412,7 @@ private class StudioViewerHolder(
         }
 
         animator.updateBoneMatrices()
+        FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
     }
 }
 

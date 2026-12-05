@@ -77,4 +77,16 @@ class PetGameEngineTest {
         assertTrue(night.isNight)
         assertTrue(day.sunIntensityLux > night.sunIntensityLux)
     }
+
+    @Test
+    fun napAndSplashExposeCushionAndSpongeProps() {
+        assertEquals("placeholders/prop_cushion_placeholder.glb", PetInteraction.NAP.propAssetPath)
+        assertEquals("placeholders/prop_sponge_placeholder.glb", PetInteraction.SPLASH.propAssetPath)
+
+        val t0 = 5_000_000L
+        val dirty = PetStats(cleanliness = 50f, mood = 60f, energy = 75f, lastUpdatedEpochMs = t0)
+        val splashResult = PetGameEngine.performInteraction(dirty, PetInteraction.SPLASH, t0)
+        assertEquals(PetActionState.SPLASH, splashResult.triggeredAction)
+        assertTrue(splashResult.updatedStats.cleanliness > 50f)
+    }
 }

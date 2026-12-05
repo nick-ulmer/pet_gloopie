@@ -1091,6 +1091,55 @@ def build_beach_environment(out_path: Path) -> None:
     write_glb(out_path, gltf_json, bytes(buf.data))
 
 
+def build_lagoon_environment(out_path: Path) -> None:
+    """Build stylized Starlight Lagoon / Cozy Spa diorama with center stone pad at y = 0.0."""
+    mesh = MeshBuilder(skinned=False)
+
+    stone_top = hex_rgba("#526488")
+    stone_rim = hex_rgba("#384463")
+    water_glow = hex_rgba("#3CE8FF")
+    water_deep = hex_rgba("#1C6EB8")
+    crystal_col = hex_rgba("#90F7FF")
+    lantern_gold = hex_rgba("#FFE07D")
+    moss_col = hex_rgba("#4BBFA5")
+
+    # Outer glowing aqua spring ring
+    mesh.add_cylinder_or_cone((0.0, -0.26, 0.0), (0.0, -0.05, 0.0), 3.40, 3.35, water_deep, water_glow, sectors=32, rings=1)
+    # Central smooth slate/sandstone sanctuary pad (top exactly y = 0.0)
+    mesh.add_cylinder_or_cone((0.0, -0.14, 0.0), (0.0, 0.0, 0.0), 2.05, 1.90, stone_rim, stone_top, sectors=28, rings=2)
+
+    # Cozy mossy boulders & glowing crystal pillars around back edge
+    pillars = [(-1.85, -1.25, 1.0), (1.75, -1.35, 0.92), (-0.45, -2.05, 1.15)]
+    for px, pz, sc in pillars:
+        mesh.add_ellipsoid((px, 0.14, pz), (0.42 * sc, 0.24 * sc, 0.36 * sc), moss_col, stone_rim, rings=8, sectors=12)
+        mesh.add_cylinder_or_cone((px, 0.12, pz), (px, 0.95 * sc, pz), 0.15 * sc, 0.03 * sc, water_deep, crystal_col, sectors=6, rings=2)
+        mesh.add_ellipsoid((px + 0.18 * sc, 0.42 * sc, pz + 0.12 * sc), (0.07, 0.07, 0.07), lantern_gold, lantern_gold, rings=6, sectors=10)
+
+    # Floating lily/spa stepping stones
+    for sx, sz in [(-1.35, 0.95), (1.45, 0.85), (2.25, -0.15)]:
+        mesh.add_cylinder_or_cone((sx, -0.04, sz), (sx, 0.02, sz), 0.36, 0.32, stone_rim, moss_col, sectors=14, rings=1)
+
+    buf = BinaryBufferWriter()
+    prim = pack_mesh_to_primitive(mesh, buf, material_idx=0)
+    gltf_json = {
+        "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+        "scene": 0,
+        "scenes": [{"name": "LagoonDiorama", "nodes": [0]}],
+        "nodes": [{"name": "StarlightLagoon", "mesh": 0}],
+        "meshes": [{"name": "LagoonMesh", "primitives": [prim]}],
+        "materials": [
+            {
+                "name": "LagoonMat",
+                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.08, "roughnessFactor": 0.55},
+            }
+        ],
+        "buffers": [{"byteLength": len(buf.data)}],
+        "bufferViews": buf.buffer_views,
+        "accessors": buf.accessors,
+    }
+    write_glb(out_path, gltf_json, bytes(buf.data))
+
+
 def build_props(out_dir: Path) -> None:
     # 1. Glowing Aqua Berry prop
     berry = MeshBuilder(skinned=False)
@@ -1153,6 +1202,56 @@ def build_props(out_dir: Path) -> None:
         bytes(buf2.data),
     )
 
+    # 3. Cozy Nap Cushion prop
+    cushion = MeshBuilder(skinned=False)
+    c_lav = hex_rgba("#8A7CFF")
+    c_soft = hex_rgba("#C8C2FF")
+    c_star = hex_rgba("#FFE066")
+    cushion.add_ellipsoid((0.0, 0.08, 0.0), (0.28, 0.09, 0.28), c_soft, c_lav, rings=10, sectors=18)
+    cushion.add_ellipsoid((0.0, 0.17, 0.0), (0.06, 0.03, 0.06), c_star, c_star, rings=6, sectors=10)
+    buf3 = BinaryBufferWriter()
+    prim3 = pack_mesh_to_primitive(cushion, buf3, 0)
+    write_glb(
+        out_dir / "prop_cushion_placeholder.glb",
+        {
+            "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "CozyCushion", "mesh": 0}],
+            "meshes": [{"primitives": [prim3]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.02, "roughnessFactor": 0.78}}],
+            "buffers": [{"byteLength": len(buf3.data)}],
+            "bufferViews": buf3.buffer_views,
+            "accessors": buf3.accessors,
+        },
+        bytes(buf3.data),
+    )
+
+    # 4. Bath Sponge / Bubble Cluster prop for Splash
+    sponge = MeshBuilder(skinned=False)
+    sp_gold = hex_rgba("#FFE66D")
+    sp_foam = hex_rgba("#E0FAFF")
+    sponge.add_ellipsoid((0.0, 0.10, 0.0), (0.16, 0.10, 0.12), sp_gold, sp_gold, rings=10, sectors=14)
+    for bx, by, bz, br in [(-0.10, 0.22, 0.04, 0.06), (0.08, 0.24, -0.02, 0.075), (0.0, 0.28, 0.06, 0.05)]:
+        sponge.add_ellipsoid((bx, by, bz), (br, br, br), sp_foam, sp_foam, rings=8, sectors=10)
+    buf4 = BinaryBufferWriter()
+    prim4 = pack_mesh_to_primitive(sponge, buf4, 0)
+    write_glb(
+        out_dir / "prop_sponge_placeholder.glb",
+        {
+            "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "BubbleSponge", "mesh": 0}],
+            "meshes": [{"primitives": [prim4]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.02, "roughnessFactor": 0.45}}],
+            "buffers": [{"byteLength": len(buf4.data)}],
+            "bufferViews": buf4.buffer_views,
+            "accessors": buf4.accessors,
+        },
+        bytes(buf4.data),
+    )
+
 
 def main() -> None:
     repo_root = Path(__file__).resolve().parents[1]
@@ -1163,6 +1262,7 @@ def main() -> None:
     build_gloopie_model(out_dir / "gloopie_primo_placeholder.glb", is_primo=True)
     build_meadow_environment(out_dir / "env_meadow_placeholder.glb")
     build_beach_environment(out_dir / "env_beach_placeholder.glb")
+    build_lagoon_environment(out_dir / "env_lagoon_placeholder.glb")
     build_props(out_dir)
 
     for p in sorted(out_dir.glob("*.glb")):

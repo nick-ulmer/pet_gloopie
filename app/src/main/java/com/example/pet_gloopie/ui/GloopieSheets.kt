@@ -23,8 +23,11 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +55,7 @@ import com.example.pet_gloopie.capture.RecordingPipelineOption
 import com.example.pet_gloopie.model.CapturedSnapshot
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PetActionState
+import com.example.pet_gloopie.model.RecordedClip
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -70,7 +75,9 @@ fun GloopieModalSheets(
     onImportGlbClick: () -> Unit,
     onDeleteImportedPal: (PalAssetOption) -> Unit,
     onCaptureNow: () -> Unit,
+    onToggleRecord: () -> Unit,
     onDeleteSnapshot: (CapturedSnapshot) -> Unit,
+    onDeleteRecordedClip: (RecordedClip) -> Unit,
 ) {
     val activeSheet = state.activeModalSheet ?: return
 
@@ -92,8 +99,13 @@ fun GloopieModalSheets(
 
             ActiveModalSheet.CAPTURE_AND_RECORDING -> CaptureAndRecordingSheetContent(
                 snapshots = state.snapshots,
+                recordedClips = state.recordedClips,
+                isRecording = state.isRecording,
+                recordingElapsedSec = state.recordingElapsedSec,
                 onCaptureNow = onCaptureNow,
+                onToggleRecord = onToggleRecord,
                 onDeleteSnapshot = onDeleteSnapshot,
+                onDeleteRecordedClip = onDeleteRecordedClip,
             )
         }
     }
@@ -227,6 +239,9 @@ private fun DiagnosticsAndAssetsSheetContent(
                 DiagRow("Entities / Renderables", "${diag.entityCount} / ${diag.renderableCount}")
                 DiagRow("Animations / Joints", "${diag.animationCount} clips / ${diag.jointCount} joints")
                 DiagRow("Morph Targets", "${diag.morphTargetCount}")
+                if (diag.morphTargetNames.isNotEmpty()) {
+                    DiagRow("Shape Keys", diag.morphTargetNames.joinToString(", "))
+                }
                 DiagRow("Raw Bounding Span", String.format(Locale.US, "%.2f units (auto-scaled to 1.15m)", diag.boundingExtentMeters))
                 DiagRow("Load Time", "${diag.loadDurationMs} ms")
                 if (diag.errorMessage != null) {
@@ -283,10 +298,12 @@ private fun DiagnosticsAndAssetsSheetContent(
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            text = "• app/src/main/assets/pals/gloopie/gloopie.glb\n" +
-                "• app/src/main/assets/pals/gloopie_primo/gloopie_primo.glb\n" +
-                "• app/src/main/assets/environments/custom/meadow.glb\n" +
-                "• app/src/main/assets/environments/custom/beach.glb\n" +
+            text = "• app/src/main/assets/pals/gloopie/{gloopie.glb,icon.png}\n" +
+                "• app/src/main/assets/pals/gloopie_primo/{gloopie_primo.glb,icon.png}\n" +
+                "• app/src/main/assets/environments/custom/{meadow,beach,lagoon}.glb\n" +
+                "• app/src/main/assets/icons_and_ui/{berry,ball}.png & props/*.glb\n" +
+                "• app/src/main/assets/audio/custom/{pet,eat,play,nap,wave,splash,levelup}.ogg\n" +
+                "Tip: Run `python tools/import_bundle.py <bundle_dir>` to copy an extracted bundle!\n" +
                 "These folders are ignored by .gitignore so extracted game assets stay private.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -315,8 +332,13 @@ private fun DiagnosticsAndAssetsSheetContent(
 @Composable
 private fun CaptureAndRecordingSheetContent(
     snapshots: List<CapturedSnapshot>,
+    recordedClips: List<RecordedClip>,
+    isRecording: Boolean,
+    recordingElapsedSec: Int,
     onCaptureNow: () -> Unit,
+    onToggleRecord: () -> Unit,
     onDeleteSnapshot: (CapturedSnapshot) -> Unit,
+    onDeleteRecordedClip: (RecordedClip) -> Unit,
 ) {
     val formatter = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.US) }
 
@@ -333,45 +355,90 @@ private fun CaptureAndRecordingSheetContent(
             fontWeight = FontWeight.Bold,
         )
 
-        Button(
-            onClick = onCaptureNow,
+        Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.CameraAlt, contentDescription = null)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Take 3D Snapshot Now (PixelCopy -> Gallery)")
+            Button(
+                onClick = onCaptureNow,
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Snapshot", maxLines = 1)
+            }
+
+            Button(
+                onClick = onToggleRecord,
+                colors = if (isRecording) {
+                    ButtonDefaults.buttonColors(containerColor = Color(0xFFD92B3A))
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Videocam,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (isRecording) "Stop (${recordingElapsedSec}s)" else "Record", maxLines = 1)
+            }
         }
 
+        HorizontalDivider()
         Text(
-            text = "Recording Pipeline Architecture (Next Milestone)",
+            text = "Saved Portrait Videos (${recordedClips.size})",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
-        RecordingPipelineOption.entries.forEach { opt ->
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                ),
-            ) {
+
+        if (recordedClips.isEmpty()) {
+            Text(
+                text = "No portrait MP4 clips recorded yet. Tap Record above or the red dot in the top bar!",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            recordedClips.forEach { clip ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(12.dp),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.Top,
                 ) {
-                    Icon(
-                        imageVector = if (opt == RecordingPipelineOption.PIXEL_COPY_SNAPSHOT) {
-                            Icons.Rounded.AutoAwesome
-                        } else {
-                            Icons.Rounded.Videocam
-                        },
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Column {
-                        Text(opt.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        Text(opt.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Movie,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = clip.fileName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${clip.durationSec}s • Movies/GloopiePet • ${formatter.format(Date(clip.timestampEpochMs))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onDeleteRecordedClip(clip) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete video clip")
                     }
                 }
             }
@@ -386,7 +453,7 @@ private fun CaptureAndRecordingSheetContent(
 
         if (snapshots.isEmpty()) {
             Text(
-                text = "No snapshots captured yet. Tap the camera button above or in the top bar!",
+                text = "No snapshots captured yet. Tap Snapshot above or the camera icon in the top bar!",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -429,6 +496,42 @@ private fun CaptureAndRecordingSheetContent(
                     }
                     IconButton(onClick = { onDeleteSnapshot(snap) }) {
                         Icon(Icons.Rounded.Delete, contentDescription = "Delete snapshot")
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider()
+        Text(
+            text = "Capture & Recording Architecture",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        RecordingPipelineOption.entries.forEach { opt ->
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = if (opt == RecordingPipelineOption.PIXEL_COPY_SNAPSHOT) {
+                            Icons.Rounded.AutoAwesome
+                        } else {
+                            Icons.Rounded.Videocam
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column {
+                        Text(opt.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(opt.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

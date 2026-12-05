@@ -24,28 +24,33 @@ object AnimationClipMapper {
      */
     private val stateKeywords: Map<PetActionState, List<String>> = mapOf(
         PetActionState.IDLE to listOf(
-            "idle", "stand", "wait", "rest_idle", "breath", "hover", "float"
+            "idle", "rest02", "rest01", "stand", "wait", "rest_idle", "breath", "hover", "float"
         ),
         PetActionState.WALK to listOf(
-            "walk", "run", "jog", "move", "locomotion", "swim", "glide", "trot", "sprint"
+            "walk", "run", "jog", "move", "locomotion", "swim", "glide", "trot", "sprint",
+            "transport", "carrying"
         ),
         PetActionState.EAT to listOf(
             "eat", "feed", "munch", "snack", "chomp", "drink", "hungry", "bite"
         ),
         PetActionState.SLEEP to listOf(
-            "sleep", "nap", "curl", "slumber", "doze", "lie", "tired", "rest"
+            "sleeploop", "sleep_loop", "spa", "sleep", "nap", "curl", "slumber", "doze", "lie",
+            "tired", "sleepy", "rest"
         ),
         PetActionState.HAPPY to listOf(
-            "happy", "joy", "jump", "cheer", "celebrate", "pet", "love", "heart", "excited"
+            "petting", "pet", "happy", "joy", "jump", "cheer", "celebrate", "love", "heart",
+            "excited", "handiwork"
         ),
         PetActionState.PLAY to listOf(
-            "play", "dance", "spin", "bounce", "twirl", "fun", "ball"
+            "play", "dance", "fishingcaught", "jumploop", "commonwork", "spin", "bounce", "twirl",
+            "fun", "ball", "nearskill", "gunner"
         ),
         PetActionState.WAVE to listOf(
-            "wave", "greet", "hello", "hi", "emote", "nod", "bow"
+            "wave", "encount", "greet", "hello", "hi", "emote", "nod", "bow"
         ),
         PetActionState.SPLASH to listOf(
-            "splash", "attack", "skill", "burst", "bubble", "water", "aqua", "cast", "far"
+            "watering", "splash", "inkjet_loop", "inkjet", "attack", "skill", "burst", "bubble",
+            "water", "aqua", "cast", "far", "farskill", "damage"
         ),
     )
 
@@ -53,9 +58,11 @@ object AnimationClipMapper {
      * Keywords indicating an animation is continuous and should default to looping when inspected.
      */
     private val loopKeywords = listOf(
-        "idle", "walk", "run", "jog", "swim", "sleep", "nap", "curl",
-        "drift", "breath", "hover", "float", "loop", "wait", "stand"
+        "idle", "walk", "run", "jog", "swim", "sleep", "nap", "curl", "sleepy", "spa",
+        "drift", "breath", "hover", "float", "loop", "wait", "stand", "commonwork", "transport"
     )
+
+    private val nonLoopSuffixTokens = listOf("start", "end")
 
     /**
      * Builds rich [AnimationClipInfo] metadata for all clips exposed by a `.glb` animator.
@@ -81,26 +88,36 @@ object AnimationClipMapper {
      * Classifies a raw clip name into the most plausible [PetActionState], or null if unrecognized.
      */
     fun classifyClipName(clipName: String): PetActionState? {
-        val normalized = clipName.lowercase(Locale.ROOT)
         var bestState: PetActionState? = null
         var bestScore = 0
 
-        for ((state, tokens) in stateKeywords) {
-            for ((tokenOrder, token) in tokens.withIndex()) {
-                if (normalized.contains(token)) {
-                    // Reward earlier/primary keywords and exact-word boundaries
-                    val priorityWeight = (tokens.size - tokenOrder) * 10
-                    val lengthBonus = token.length
-                    val exactBonus = if (normalized == token) 50 else 0
-                    val score = priorityWeight + lengthBonus + exactBonus
-                    if (score > bestScore) {
-                        bestScore = score
-                        bestState = state
-                    }
-                }
+        for (state in stateKeywords.keys) {
+            val score = scoreClipForState(clipName, state)
+            if (score > bestScore) {
+                bestScore = score
+                bestState = state
             }
         }
         return bestState
+    }
+
+    private fun scoreClipForState(clipName: String, state: PetActionState): Int {
+        val normalized = clipName.lowercase(Locale.ROOT)
+        val tokens = stateKeywords[state] ?: return 0
+        var bestScore = 0
+        for ((tokenOrder, token) in tokens.withIndex()) {
+            if (normalized.contains(token)) {
+                val priorityWeight = (25 - tokenOrder).coerceAtLeast(1) * 5
+                val lengthBonus = token.length * 8
+                val exactBonus = if (normalized == token) 60 else 0
+                bestScore = maxOf(bestScore, priorityWeight + lengthBonus + exactBonus)
+            }
+        }
+        if (bestScore > 0 && nonLoopSuffixTokens.any { normalized.contains(it) }) {
+            // Prefer primary/loop clips (e.g. SleepLoop, FarSkill_Action) over Start/End transitions
+            bestScore = (bestScore - 40).coerceAtLeast(1)
+        }
+        return bestScore
     }
 
     /**
@@ -108,6 +125,7 @@ object AnimationClipMapper {
      */
     fun shouldLoopByDefault(clipName: String): Boolean {
         val normalized = clipName.lowercase(Locale.ROOT)
+        if (nonLoopSuffixTokens.any { normalized.contains(it) }) return false
         return loopKeywords.any { normalized.contains(it) }
     }
 
@@ -134,8 +152,10 @@ object AnimationClipMapper {
             if (matchedOverride != null) return matchedOverride.index
         }
 
-        // 2. Direct keyword classification match
-        val directMatch = clips.firstOrNull { it.suggestedState == targetState }
+        // 2. Highest-scoring direct keyword classification match (e.g. SleepLoop beats SleepEnd)
+        val directMatch = clips
+            .filter { it.suggestedState == targetState }
+            .maxByOrNull { scoreClipForState(it.name, targetState) }
         if (directMatch != null) return directMatch.index
 
         // 3. Semantic fallback chain so interactions still animate lively clips on partial rigs

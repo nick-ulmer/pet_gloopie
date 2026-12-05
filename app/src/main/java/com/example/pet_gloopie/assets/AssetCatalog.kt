@@ -49,10 +49,12 @@ class AssetCatalog(private val context: Context) {
     fun loadPalCatalog(): List<PalAssetOption> {
         val realGloopiePath = "pals/gloopie/gloopie.glb"
         val realGloopieIcon = "pals/gloopie/icon.png"
+        val fallbackGloopieIcon = "placeholders/icon_gloopie_placeholder.png"
         val hasRealGloopie = assetExists(realGloopiePath)
 
         val realPrimoPath = "pals/gloopie_primo/gloopie_primo.glb"
         val realPrimoIcon = "pals/gloopie_primo/icon.png"
+        val fallbackPrimoIcon = "placeholders/icon_primo_placeholder.png"
         val hasRealPrimo = assetExists(realPrimoPath)
 
         val builtInPals = listOf(
@@ -62,7 +64,11 @@ class AssetCatalog(private val context: Context) {
                 internalCodename = "OctopusGirl",
                 assetPath = if (hasRealGloopie) realGloopiePath else "placeholders/gloopie_placeholder.glb",
                 localFilePath = null,
-                iconAssetPath = if (assetExists(realGloopieIcon)) realGloopieIcon else null,
+                iconAssetPath = when {
+                    assetExists(realGloopieIcon) -> realGloopieIcon
+                    assetExists(fallbackGloopieIcon) -> fallbackGloopieIcon
+                    else -> null
+                },
                 isPlaceholder = !hasRealGloopie,
                 isUserImported = false,
                 accentHex = 0xFF38B6FF,
@@ -78,7 +84,11 @@ class AssetCatalog(private val context: Context) {
                 internalCodename = "OctopusGirl_Primo",
                 assetPath = if (hasRealPrimo) realPrimoPath else "placeholders/gloopie_primo_placeholder.glb",
                 localFilePath = null,
-                iconAssetPath = if (assetExists(realPrimoIcon)) realPrimoIcon else null,
+                iconAssetPath = when {
+                    assetExists(realPrimoIcon) -> realPrimoIcon
+                    assetExists(fallbackPrimoIcon) -> fallbackPrimoIcon
+                    else -> null
+                },
                 isPlaceholder = !hasRealPrimo,
                 isUserImported = false,
                 accentHex = 0xFFFF5E9A,
@@ -120,8 +130,10 @@ class AssetCatalog(private val context: Context) {
     fun loadEnvironmentCatalog(): List<EnvironmentOption> {
         val customMeadow = "environments/custom/meadow.glb"
         val customBeach = "environments/custom/beach.glb"
+        val customLagoon = "environments/custom/lagoon.glb"
         val hasCustomMeadow = assetExists(customMeadow)
         val hasCustomBeach = assetExists(customBeach)
+        val hasCustomLagoon = assetExists(customLagoon)
 
         return listOf(
             EnvironmentOption(
@@ -143,6 +155,15 @@ class AssetCatalog(private val context: Context) {
                 description = "Warm sandy bank, shallow turquoise lagoon & palms",
             ),
             EnvironmentOption(
+                id = "env_lagoon",
+                displayName = "Starlight Lagoon",
+                glbAssetPath = if (hasCustomLagoon) customLagoon else "placeholders/env_lagoon_placeholder.glb",
+                isPlaceholder = !hasCustomLagoon,
+                backgroundTopHex = 0xFF15254A,
+                backgroundBottomHex = 0xFF28608A,
+                description = "Bioluminescent tidepool, glowing corals & crystal rocks",
+            ),
+            EnvironmentOption(
                 id = "env_studio",
                 displayName = "Clean Studio",
                 glbAssetPath = null,
@@ -153,6 +174,114 @@ class AssetCatalog(private val context: Context) {
             ),
         )
     }
+
+    /**
+     * Resolves a care button icon PNG: prefers real extracted Palworld icons under `icons_and_ui/`
+     * and falls back to our generated placeholder PNGs when needed.
+     */
+    fun resolveCareIconPath(interactionName: String): String? {
+        val candidates = when (interactionName.lowercase()) {
+            "feed" -> listOf(
+                "icons_and_ui/items_and_food/food_berries.png",
+                "icons_and_ui/berry.png",
+                "placeholders/icon_berry_placeholder.png",
+            )
+            "play" -> listOf(
+                "icons_and_ui/items_and_food/palsphere_normal.png",
+                "icons_and_ui/ball.png",
+                "placeholders/icon_ball_placeholder.png",
+            )
+            "splash" -> listOf(
+                "icons_and_ui/items_and_food/item_water_bucket.png",
+                "icons_and_ui/care_and_status/icon_watering.png",
+            )
+            else -> listOf("icons_and_ui/${interactionName.lowercase()}.png")
+        }
+        return candidates.firstOrNull { assetExists(it) }
+    }
+
+    /**
+     * Resolves element badge PNGs for a built-in Pal (`Water`/`Dark` for Gloopie,
+     * `Water`/`Neutral` for Gloopie Primo).
+     */
+    fun resolveElementBadgePaths(palId: String): List<String> {
+        val candidates = when (palId) {
+            "pal_gloopie" -> listOf(
+                "icons_and_ui/elements/element_water.png",
+                "icons_and_ui/elements/element_dark.png",
+            )
+            "pal_gloopie_primo" -> listOf(
+                "icons_and_ui/elements/element_water.png",
+                "icons_and_ui/elements/element_neutral.png",
+            )
+            else -> emptyList()
+        }
+        return candidates.filter { assetExists(it) }
+    }
+
+    /**
+     * Resolves an interactive 3D prop `.glb`: prefers real Palworld props imported into
+     * `assets/props/` before falling back to our bundled procedural prop placeholders.
+     */
+    fun resolvePropAssetPath(defaultPlaceholderPath: String): String {
+        val candidates = when {
+            defaultPlaceholderPath.contains("berry") -> listOf("props/berry_red.glb", "props/berry.glb")
+            defaultPlaceholderPath.contains("ball") -> listOf("props/pal_sphere.glb", "props/ball.glb")
+            defaultPlaceholderPath.contains("cushion") -> listOf("props/japanese_cushion.glb", "props/cushion.glb")
+            defaultPlaceholderPath.contains("sponge") -> listOf("props/sponge.glb")
+            else -> emptyList()
+        }
+        return candidates.firstOrNull { assetExists(it) } ?: defaultPlaceholderPath
+    }
+
+    /**
+     * Resolves all existing audio variants for a pet cue (supporting multiple extracted
+     * Palworld `.wav` cries under `assets/audio/custom/`), falling back to our `.wav` chimes.
+     */
+    fun resolveSoundAssetPaths(cueKey: String): List<String> {
+        val normalized = cueKey.lowercase()
+        val customCandidates = when (normalized) {
+            "pet" -> listOf(
+                "audio/custom/octopusgirl_cry_joy.wav",
+                "audio/custom/octopusgirl_cry_extra.wav",
+            )
+            "eat" -> listOf(
+                "audio/custom/octopusgirl_cry_extra.wav",
+                "audio/custom/octopusgirl_cry_joy.wav",
+            )
+            "play" -> listOf(
+                "audio/custom/octopusgirl_cry_joy.wav",
+                "audio/custom/octopusgirl_cry_extra.wav",
+            )
+            "nap" -> listOf(
+                "audio/custom/octopusgirl_cry_sorrow.wav",
+                "audio/custom/octopusgirl_cry_extra.wav",
+            )
+            "wave" -> listOf(
+                "audio/custom/octopusgirl_cry_joy.wav",
+            )
+            "splash" -> listOf(
+                "audio/custom/octopusgirl_inkjet_attack.wav",
+                "audio/custom/octopusgirl_inkjet_smoke.wav",
+            )
+            "levelup" -> listOf(
+                "audio/custom/octopusgirl_cry_joy.wav",
+            )
+            else -> emptyList()
+        } + listOf(
+            "audio/custom/$normalized.ogg",
+            "audio/custom/$normalized.wav",
+        )
+
+        val existingCustom = customCandidates.filter { assetExists(it) }.distinct()
+        if (existingCustom.isNotEmpty()) return existingCustom
+
+        val fallback = "placeholders/sfx_$normalized.wav"
+        return if (assetExists(fallback)) listOf(fallback) else emptyList()
+    }
+
+    fun resolveSoundAssetPath(cueKey: String): String? =
+        resolveSoundAssetPaths(cueKey).firstOrNull()
 
     /**
      * Reads a Pal `.glb` (from APK assets or imported local file) into a [ByteBuffer]

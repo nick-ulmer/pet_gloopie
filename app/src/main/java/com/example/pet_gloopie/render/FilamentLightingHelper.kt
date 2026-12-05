@@ -1,12 +1,15 @@
 package com.example.pet_gloopie.render
 
 import android.opengl.Matrix
+import android.util.Log
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.ModelDiagnostics
 import com.example.pet_gloopie.model.PalAssetOption
+import com.example.pet_gloopie.model.PetActionState
 import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
 import com.google.android.filament.View
@@ -198,12 +201,15 @@ object FilamentLightingHelper {
         worldOffsetY: Float = 0f,
         worldOffsetZ: Float = 0f,
         yawDegrees: Float = 0f,
+        preferVerticalSpan: Boolean = false,
     ): FloatArray {
         val box = asset.boundingBox
         val half = box.halfExtent
         val center = box.center
         val maxSpan = max(half[0] * 2f, max(half[1] * 2f, half[2] * 2f)).coerceAtLeast(1e-4f)
-        val scale = targetExtentMeters / maxSpan
+        val verticalSpan = (half[1] * 2f).coerceAtLeast(maxSpan * 0.45f)
+        val referenceSpan = if (preferVerticalSpan) verticalSpan else maxSpan
+        val scale = targetExtentMeters / referenceSpan
         val minY = center[1] - half[1]
 
         // Compose M = Translate(worldOffset) * RotateY(yaw) * Scale(s) * Translate(-centerX, -minY, -centerZ)
@@ -234,10 +240,18 @@ object FilamentLightingHelper {
         val rm = engine.renderableManager
         val renderables = asset.renderableEntities
         var morphCount = 0
+        val morphNames = mutableListOf<String>()
+        val seenMorphNames = HashSet<String>()
         for (entity in renderables) {
             val inst = rm.getInstance(entity)
             if (inst != 0) {
                 morphCount += rm.getMorphTargetCount(inst)
+                for (name in asset.getMorphTargetNames(entity)) {
+                    val trimmed = name.ifBlank { "Morph_${morphNames.size + 1}" }
+                    if (seenMorphNames.add(trimmed)) {
+                        morphNames.add(trimmed)
+                    }
+                }
             }
         }
         var totalJoints = 0
@@ -259,8 +273,101 @@ object FilamentLightingHelper {
             morphTargetCount = morphCount,
             boundingExtentMeters = extent,
             clipNames = clipNames,
+            morphTargetNames = morphNames,
             loadDurationMs = loadDurationMs,
             errorMessage = null,
         )
+    }
+
+    /**
+     * Applies user-specified shape-key / morph-target weights across every morphable primitive
+     * inside [asset] whenever non-empty weights are provided by the Studio sliders.
+     */
+    fun applyMorphWeights(
+        engine: Engine,
+        asset: FilamentAsset,
+        weightsByGlobalIndex: List<Float>,
+    ) {
+        if (weightsByGlobalIndex.isEmpty()) return
+        val rm = engine.renderableManager
+        val globalNames = buildList {
+            val seen = HashSet<String>()
+            for (entity in asset.renderableEntities) {
+                for (raw in asset.getMorphTargetNames(entity)) {
+                    val name = raw.ifBlank { "Morph_${size + 1}" }
+                    if (seen.add(name)) add(name)
+                }
+            }
+        }
+        for (entity in asset.renderableEntities) {
+            val inst = rm.getInstance(entity)
+            if (inst == 0) continue
+            val count = rm.getMorphTargetCount(inst)
+            if (count <= 0) continue
+            val entityNames = asset.getMorphTargetNames(entity)
+            val entityWeights = FloatArray(count) { localIdx ->
+                val rawName = entityNames.getOrNull(localIdx)
+                val mappedIdx = if (!rawName.isNullOrBlank()) {
+                    globalNames.indexOf(rawName).takeIf { it >= 0 } ?: localIdx
+                } else {
+                    localIdx
+                }
+                weightsByGlobalIndex.getOrElse(mappedIdx) { 0f }.coerceIn(0f, 1f)
+            }
+            rm.setMorphWeights(inst, entityWeights)
+        }
+    }
+
+    /**
+     * Locates Palworld's 2x4 sprite-atlas eye material (`MI_OctopusGirl_Eye` or Neutral variant)
+     * and logs available UV transform parameters once per model load.
+     */
+    fun findEyeMaterialInstance(asset: FilamentAsset): MaterialInstance? {
+        val eyeMi = asset.instance.materialInstances.firstOrNull { mi ->
+            mi.name.contains("eye", ignoreCase = true)
+        }
+        if (eyeMi != null) {
+            val params = runCatching {
+                eyeMi.material.parameters.joinToString { it.name }
+            }.getOrDefault("")
+            Log.d("GloopieEyeAtlas", "Eye material=${eyeMi.name}, params=[$params]")
+        }
+        return eyeMi
+    }
+
+    /**
+     * Animates natural periodic blinking and mood expressions across the 2x4 Palworld eye atlas
+     * via `baseColorUvMatrix` when exposed by glTFio's Ubershader.
+     */
+    fun applyEyeAtlasExpression(
+        eyeInstance: MaterialInstance?,
+        actionState: PetActionState,
+        clockSec: Float,
+    ) {
+        if (eyeInstance == null) return
+        val hasUvMat = runCatching {
+            eyeInstance.material.hasParameter("baseColorUvMatrix")
+        }.getOrDefault(false)
+        if (!hasUvMat) return
+
+        val blinkCycle = clockSec % 4.2f
+        val isNaturalBlink = blinkCycle in 3.86f..4.00f
+
+        val (uOff, vOff) = when {
+            actionState == PetActionState.SLEEP -> 0.0f to 0.50f
+            actionState == PetActionState.HAPPY || actionState == PetActionState.WAVE -> 0.5f to 0.0f
+            actionState == PetActionState.SPLASH || actionState == PetActionState.PLAY -> 0.5f to 0.25f
+            isNaturalBlink -> 0.5f to 0.0f
+            else -> 0.0f to 0.0f
+        }
+
+        val mat3 = floatArrayOf(
+            1f, 0f, 0f,
+            0f, 1f, 0f,
+            uOff, vOff, 1f,
+        )
+        runCatching {
+            eyeInstance.setParameter("baseColorUvMatrix", MaterialInstance.FloatElement.MAT3, mat3, 0, 1)
+        }
     }
 }

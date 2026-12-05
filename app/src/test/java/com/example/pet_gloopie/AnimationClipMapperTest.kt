@@ -77,6 +77,36 @@ class AnimationClipMapperTest {
     }
 
     @Test
+    fun mapsPalworldOctopusGirlUnrealClipNames() {
+        val unrealNames = listOf(
+            "AS_OctopusGirl_Idle",
+            "AS_OctopusGirl_Transport",
+            "AS_OctopusGirl_SleepStart",
+            "AS_OctopusGirl_SleepLoop",
+            "AS_OctopusGirl_SleepEnd",
+            "AS_OctopusGirl_Petting",
+            "AS_OctopusGirl_Eat",
+            "AS_OctopusGirl_FishingCaught",
+            "AS_OctopusGirl_Encount",
+            "AS_OctopusGirl_Watering",
+        )
+        val catalog = AnimationClipMapper.buildClipCatalog(unrealNames, List(unrealNames.size) { 1.8f })
+
+        assertEquals(0, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.IDLE))
+        assertEquals(1, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WALK))
+        assertEquals(3, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SLEEP))
+        assertEquals(5, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.HAPPY))
+        assertEquals(6, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT))
+        assertEquals(7, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.PLAY))
+        assertEquals(8, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WAVE))
+        assertEquals(9, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SPLASH))
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_SleepLoop"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_SleepStart"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_SleepEnd"))
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_Transport"))
+    }
+
+    @Test
     fun fallsBackGracefullyOnUnknownClipNames() {
         val catalog = AnimationClipMapper.buildClipCatalog(listOf("AnimA", "AnimB"), listOf(1f, 1f))
         val idx = AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT)

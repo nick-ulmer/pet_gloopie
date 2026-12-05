@@ -16,32 +16,33 @@ To maximize progress before real Palworld exports arrive, the app includes **thr
 
 ### Shared Core Layers
 - **Models & State (`model/PetModels.kt`)**: Immutable state containers for Pals, environments, animation clips, diagnostics, and pet stats.
-- **Asset Pipeline (`assets/AssetCatalog.kt`)**: Automatically prioritizes real `.glb` / `.png` files in `app/src/main/assets/pals/` and falls back cleanly to rigged animated placeholders in `app/src/main/assets/placeholders/`. Also supports **on-device `.glb` imports** via the `+ .GLB` button (`OpenDocument` -> internal storage), so you can test new Blender exports straight on your phone without rebuilding an APK.
-- **Dynamic Animation Mapper (`animation/AnimationClipMapper.kt`)**: Zero hardcoded clip names. Inspects `Animator.getAnimationName(i)` at runtime, infers semantic pet states (`IDLE`, `WALK`, `HAPPY`, `EAT`, `SLEEP`, `PLAY`, `WAVE`, `SPLASH`), sets sensible loop defaults, and persists per-Pal manual clip overrides via DataStore.
+- **Asset Pipeline (`assets/AssetCatalog.kt`)**: Automatically prioritizes real `.glb` / `.png` / `.ogg` / `.wav` files under `pals/`, `environments/custom/`, `icons_and_ui/`, `props/`, and `audio/custom/` and falls back cleanly to rigged animated placeholders, procedural PNG icons, and WAV chimes in `app/src/main/assets/placeholders/`. Also supports **on-device `.glb` imports** via the `+ .GLB` button (`OpenDocument` -> internal storage) and **bundle imports** via `python tools/import_bundle.py <bundle_dir>`.
+- **Dynamic Animation Mapper (`animation/AnimationClipMapper.kt`)**: Zero hardcoded clip names. Inspects `Animator.getAnimationName(i)` at runtime, infers semantic pet states (`IDLE`, `WALK`, `HAPPY`, `EAT`, `SLEEP`, `PLAY`, `WAVE`, `SPLASH`) including Unreal/Palworld `OctopusGirl` action names, sets sensible loop defaults, and persists per-Pal manual clip overrides via DataStore.
+- **Audio & Haptics (`audio/SoundAndHapticsManager.kt`)**: Low-latency `SoundPool` + tactile haptics for every care interaction, level-up, 3D tap-to-pet, and capture cue, with mute toggle persisted in DataStore.
 - **Virtual Pet Simulation (`game/PetGameEngine.kt`)**: Real-time hunger/mood/energy/affection/cleanliness decay (with 12h offline cap), sleep recovery, XP & leveling, interaction responses, and clock-driven day/sunset/night lighting calculations.
 - **Persistence (`data/PetPreferencesRepository.kt`)**: Jetpack DataStore Preferences (`gloopie_pet_state`).
-- **Capture Pipeline (`capture/ViewportCaptureManager.kt`)**: Live `PixelCopy` PNG snapshot capture from Filament/SceneView `SurfaceView` layers into app storage + `Pictures/GloopiePet` on Android 10+.
+- **Capture & MP4 Recording Pipeline (`capture/ViewportCaptureManager.kt`)**: Live `PixelCopy` PNG snapshot capture into `Pictures/GloopiePet` plus HUD-free 720p H.264 portrait MP4 recording via `MediaRecorder` surface (`Movies/GloopiePet`).
 
 ---
 
 ## 2. Asset Pipeline & Drop-In Instructions
 
 ### Bundled Placeholders (Working Out of the Box)
-Generated via [`tools/generate_placeholder_glbs.py`](tools/generate_placeholder_glbs.py) into `app/src/main/assets/placeholders/`:
+Generated via [`tools/generate_placeholder_glbs.py`](tools/generate_placeholder_glbs.py) and [`tools/generate_placeholder_media.py`](tools/generate_placeholder_media.py) into `app/src/main/assets/placeholders/`:
 - `gloopie_placeholder.glb` — rigged 14-joint aquatic octopus with 7 clips (`Idle`, `Walk`, `Happy_Jump`, `Eat_Snack`, `Sleep_Curl`, `Wave_Greeting`, `Aqua_Splash`)
 - `gloopie_primo_placeholder.glb` — rigged coral-gold Primo variant with 7 differently named clips (`Idle_Primo`, `Walk_Primo`, `Joy_Dance`, `Snack_Munch`, `Nap_Drift`, `Cheer_Wave`, `Bubble_Burst`) to verify dynamic clip mapping
-- `env_meadow_placeholder.glb`, `env_beach_placeholder.glb` — stylized diorama stages grounded at `y = 0`
-- `prop_berry_placeholder.glb`, `prop_ball_placeholder.glb` — interactive feed/play 3D props
+- `env_meadow_placeholder.glb`, `env_beach_placeholder.glb`, `env_lagoon_placeholder.glb` — stylized diorama stages (`Sunny Meadow`, `Coral Cove`, `Starlight Lagoon`) grounded at `y = 0`
+- `prop_berry_placeholder.glb`, `prop_ball_placeholder.glb`, `prop_cushion_placeholder.glb`, `prop_sponge_placeholder.glb` — interactive Feed/Play/Nap/Splash 3D props
+- `icon_{gloopie,primo,berry,ball}_placeholder.png` & `sfx_{pet,eat,play,nap,wave,splash,levelup}.wav` — cute aquatic PNG badge icons and procedural chime SFX
 
 ### Dropping In Real Palworld Assets (Untracked by `.gitignore`)
 1. Export Gloopie (`OctopusGirl`) and Gloopie Primo from Blender as binary **`.glb`** (`+Y up`, include armature/skinning, export all actions, include shape keys if present).
-2. Drop files here (or test directly via the in-app `+ .GLB` picker):
-   - `app/src/main/assets/pals/gloopie/gloopie.glb`
-   - `app/src/main/assets/pals/gloopie/icon.png` *(optional)*
-   - `app/src/main/assets/pals/gloopie_primo/gloopie_primo.glb`
-   - `app/src/main/assets/pals/gloopie_primo/icon.png` *(optional)*
-   - `app/src/main/assets/environments/custom/meadow.glb` *(optional CC0 diorama)*
-   - `app/src/main/assets/environments/custom/beach.glb` *(optional CC0 diorama)*
+2. Drop files manually (or run `python tools/import_bundle.py <path_to_gloopie_export_bundle>`):
+   - `app/src/main/assets/pals/gloopie/gloopie.glb` & `icon.png`
+   - `app/src/main/assets/pals/gloopie_primo/gloopie_primo.glb` & `icon.png`
+   - `app/src/main/assets/environments/custom/{meadow,beach,lagoon}.glb` *(optional dioramas)*
+   - `app/src/main/assets/icons_and_ui/{berry,ball}.png` & `props/{berry,ball,cushion,sponge}.glb`
+   - `app/src/main/assets/audio/custom/{pet,eat,play,nap,wave,splash,levelup}.ogg|.wav`
 3. The app automatically normalizes any imported `.glb`'s bounding box to ~`1.15m` height grounded at `y = 0` (mitigating Unreal Engine `cm` -> `m` 100x scale differences) and lists exact raw dimensions in the **Inspector** sheet (`Info` icon).
 4. Note on Blender exports with external textures: always set Blender glTF export **Images -> Automatic / Embed** inside `.glb` so textures travel cleanly inside a single file.
 

@@ -236,7 +236,7 @@ fun SceneViewViewport(
                     animationName = activeClipName,
                     animationLoop = playbackConfig.loopEnabled,
                     animationSpeed = playbackConfig.playbackSpeed,
-                    scaleToUnits = 1.15f * playbackConfig.modelScaleMultiplier,
+                    scaleToUnits = (if (pal?.isPlaceholder == false) 1.95f else 1.15f) * playbackConfig.modelScaleMultiplier,
                     centerOrigin = Float3(0f, -1.0f, 0f),
                     position = Float3(0f, 0f, 0f),
                     rotation = Float3(0f, playbackConfig.modelYawDegrees, 0f),

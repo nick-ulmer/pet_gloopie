@@ -113,9 +113,9 @@ enum class PetInteraction(
     PET("Pet", PetActionState.HAPPY, null),
     FEED("Feed", PetActionState.EAT, "placeholders/prop_berry_placeholder.glb"),
     PLAY("Play", PetActionState.PLAY, "placeholders/prop_ball_placeholder.glb"),
-    NAP("Nap", PetActionState.SLEEP, null),
+    NAP("Nap", PetActionState.SLEEP, "placeholders/prop_cushion_placeholder.glb"),
     WAVE("Wave", PetActionState.WAVE, null),
-    SPLASH("Splash", PetActionState.SPLASH, null),
+    SPLASH("Splash", PetActionState.SPLASH, "placeholders/prop_sponge_placeholder.glb"),
 }
 
 /**
@@ -177,6 +177,7 @@ data class ModelDiagnostics(
     val morphTargetCount: Int = 0,
     val boundingExtentMeters: Float = 0f,
     val clipNames: List<String> = emptyList(),
+    val morphTargetNames: List<String> = emptyList(),
     val loadDurationMs: Long = 0L,
     val errorMessage: String? = null,
 )
@@ -211,6 +212,18 @@ data class PlaybackConfig(
     val autoTurntable: Boolean = false,
     val modelYawDegrees: Float = 0f,
     val modelScaleMultiplier: Float = 1.0f,
+    val morphWeights: List<Float> = emptyList(),
+)
+
+/** Metadata for a portrait MP4 video clip recorded from the live 3D surface. */
+data class RecordedClip(
+    val id: String,
+    val filePath: String,
+    val fileName: String,
+    val durationSec: Int,
+    val timestampEpochMs: Long,
+    val palName: String,
+    val prototypeMode: RendererPrototypeMode,
 )
 
 /**

@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.pet_gloopie.animation.AnimationClipMapper
 import com.example.pet_gloopie.assets.AssetCatalog
+import com.example.pet_gloopie.audio.SoundAndHapticsManager
 import com.example.pet_gloopie.capture.ViewportCaptureManager
 import com.example.pet_gloopie.data.PersistedAppState
 import com.example.pet_gloopie.data.PetPreferencesRepository
@@ -21,9 +22,11 @@ import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PetInteraction
 import com.example.pet_gloopie.model.PetStats
 import com.example.pet_gloopie.model.PlaybackConfig
+import com.example.pet_gloopie.model.RecordedClip
 import com.example.pet_gloopie.model.RendererPrototypeMode
 import com.example.pet_gloopie.model.ShaderVisualMode
 import com.example.pet_gloopie.model.TimeOfDayMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Single source of truth for the entire portrait UI across all three 3D prototype engines.
@@ -54,6 +58,12 @@ data class GloopieUiState(
     val playbackConfig: PlaybackConfig = PlaybackConfig(),
     val diagnostics: ModelDiagnostics = ModelDiagnostics(),
     val snapshots: List<CapturedSnapshot> = emptyList(),
+    val recordedClips: List<RecordedClip> = emptyList(),
+    val careIconsByInteraction: Map<PetInteraction, String?> = emptyMap(),
+    val elementBadgePathsByPal: Map<String, List<String>> = emptyMap(),
+    val soundMuted: Boolean = false,
+    val isRecording: Boolean = false,
+    val recordingElapsedSec: Int = 0,
     val statusToast: String? = null,
     val interactionLog: List<String> = emptyList(),
     val activeModalSheet: ActiveModalSheet? = null,
@@ -85,6 +95,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     private val assetCatalog = AssetCatalog(application)
     private val preferencesRepo = PetPreferencesRepository(application)
     private val captureManager = ViewportCaptureManager(application)
+    private val soundManager = SoundAndHapticsManager(application, assetCatalog)
 
     private val _uiState = MutableStateFlow(GloopieUiState())
     val uiState: StateFlow<GloopieUiState> = _uiState.asStateFlow()
@@ -112,13 +123,29 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         val pals = assetCatalog.loadPalCatalog()
         val envs = assetCatalog.loadEnvironmentCatalog()
         val snapshots = captureManager.loadSavedSnapshots()
+        val recordings = captureManager.loadSavedRecordings()
+        val careIcons = PetInteraction.entries.associateWith { interaction ->
+            assetCatalog.resolveCareIconPath(interaction.name)
+        }
+        val elementBadges = pals.associate { pal ->
+            pal.id to assetCatalog.resolveElementBadgePaths(pal.id)
+        }
         _uiState.update { state ->
             state.copy(
                 pals = pals,
                 environments = envs,
                 snapshots = snapshots,
+                recordedClips = recordings,
+                careIconsByInteraction = careIcons,
+                elementBadgePathsByPal = elementBadges,
             )
         }
+    }
+
+    override fun onCleared() {
+        captureManager.cancelRecordingSilently()
+        soundManager.release()
+        super.onCleared()
     }
 
     private fun restorePersistedState() {
@@ -146,6 +173,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     prototypeMode = saved.prototypeMode,
                     shaderMode = saved.shaderMode,
                     timeOfDayMode = saved.timeOfDayMode,
+                    soundMuted = saved.soundMuted,
                     lightingProfile = PetGameEngine.resolveLighting(saved.timeOfDayMode),
                     petStats = syncedStats,
                     currentActionState = initialAction,
@@ -203,8 +231,29 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectPrototypeMode(mode: RendererPrototypeMode) {
-        _uiState.update { it.copy(prototypeMode = mode) }
-        viewModelScope.launch { preferencesRepo.savePrototypeMode(mode) }
+        if (_uiState.value.prototypeMode == mode) return
+        if (captureManager.isRecording()) {
+            viewModelScope.launch {
+                finalizeActiveRecording()
+                _uiState.update { it.copy(prototypeMode = mode) }
+                preferencesRepo.savePrototypeMode(mode)
+            }
+        } else {
+            _uiState.update { it.copy(prototypeMode = mode) }
+            viewModelScope.launch { preferencesRepo.savePrototypeMode(mode) }
+        }
+    }
+
+    fun toggleMute() {
+        val nextMuted = !_uiState.value.soundMuted
+        _uiState.update { it.copy(soundMuted = nextMuted) }
+        if (!nextMuted) {
+            soundManager.playCaptureCue(muted = false)
+        } else {
+            soundManager.triggerHaptic(light = true)
+        }
+        showStatusToast(if (nextMuted) "Sound muted" else "Sound effects enabled")
+        viewModelScope.launch { preferencesRepo.saveSoundMuted(nextMuted) }
     }
 
     fun selectShaderMode(mode: ShaderVisualMode) {
@@ -261,6 +310,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     loopEnabled = initialClip?.loopByDefault ?: true,
                     manualNormalizedTime = null,
                     isPlaying = true,
+                    morphWeights = List(diagnostics.morphTargetNames.size) { 0f },
                 ),
             )
         }
@@ -300,6 +350,13 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         ) ?: current.playbackConfig.selectedClipIndex
 
         val logEntry = "${interaction.label}: ${result.reactionBubble}"
+        soundManager.playInteraction(interaction, current.soundMuted)
+        if (result.leveledUp) {
+            viewModelScope.launch {
+                delay(320L)
+                soundManager.playLevelUp(_uiState.value.soundMuted)
+            }
+        }
         _uiState.update { state ->
             state.copy(
                 petStats = result.updatedStats,
@@ -447,6 +504,29 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setMorphWeight(index: Int, weight: Float) {
+        _uiState.update { state ->
+            val targetSize = maxOf(state.diagnostics.morphTargetNames.size, index + 1)
+            val updated = MutableList(targetSize) { idx ->
+                state.playbackConfig.morphWeights.getOrElse(idx) { 0f }
+            }
+            updated[index] = weight.coerceIn(0f, 1f)
+            state.copy(
+                playbackConfig = state.playbackConfig.copy(morphWeights = updated)
+            )
+        }
+    }
+
+    fun resetMorphWeights() {
+        _uiState.update { state ->
+            state.copy(
+                playbackConfig = state.playbackConfig.copy(
+                    morphWeights = List(state.diagnostics.morphTargetNames.size) { 0f }
+                )
+            )
+        }
+    }
+
     fun saveClipOverride(stateAction: PetActionState, clipName: String?) {
         val palId = _uiState.value.selectedPalId
         viewModelScope.launch {
@@ -489,6 +569,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
         val state = _uiState.value
         val palName = state.activePal?.displayName ?: "Gloopie"
+        soundManager.playCaptureCue(state.soundMuted)
         captureManager.captureSurfaceSnapshot(
             surfaceView = surface,
             palName = palName,
@@ -509,6 +590,68 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         if (captureManager.deleteSnapshot(snapshot)) {
             _uiState.update { st ->
                 st.copy(snapshots = st.snapshots.filterNot { it.id == snapshot.id })
+            }
+        }
+    }
+
+    fun toggleVideoRecording() {
+        if (captureManager.isRecording()) {
+            viewModelScope.launch { finalizeActiveRecording() }
+            return
+        }
+        val surface = activeSurfaceView
+        if (surface == null) {
+            showStatusToast("3D surface not attached yet")
+            return
+        }
+        val state = _uiState.value
+        val palName = state.activePal?.displayName ?: "Gloopie"
+        soundManager.playCaptureCue(state.soundMuted)
+
+        captureManager.startSurfaceRecording(
+            surfaceView = surface,
+            palName = palName,
+            prototypeMode = state.prototypeMode,
+            onElapsedSeconds = { sec ->
+                _uiState.update { it.copy(recordingElapsedSec = sec) }
+            },
+            onError = { err ->
+                _uiState.update { it.copy(isRecording = false, recordingElapsedSec = 0) }
+                showStatusToast("Recording failed: ${err.message}")
+            },
+        ).onSuccess {
+            _uiState.update { it.copy(isRecording = true, recordingElapsedSec = 0) }
+            showStatusToast("Recording HUD-free portrait MP4...")
+        }.onFailure { err ->
+            _uiState.update { it.copy(isRecording = false, recordingElapsedSec = 0) }
+            showStatusToast("Could not start recording: ${err.message}")
+        }
+    }
+
+    private suspend fun finalizeActiveRecording() {
+        val result = withContext(Dispatchers.IO) {
+            captureManager.stopSurfaceRecording(exportToGallery = true)
+        }
+        soundManager.playCaptureCue(_uiState.value.soundMuted)
+        result.onSuccess { clip ->
+            _uiState.update { st ->
+                st.copy(
+                    isRecording = false,
+                    recordingElapsedSec = 0,
+                    recordedClips = listOf(clip) + st.recordedClips,
+                )
+            }
+            showStatusToast("Saved MP4 (${clip.durationSec}s): ${clip.fileName} (Movies/GloopiePet)")
+        }.onFailure { err ->
+            _uiState.update { it.copy(isRecording = false, recordingElapsedSec = 0) }
+            showStatusToast("Recording stopped: ${err.message}")
+        }
+    }
+
+    fun deleteRecordedClip(clip: RecordedClip) {
+        if (captureManager.deleteRecording(clip)) {
+            _uiState.update { st ->
+                st.copy(recordedClips = st.recordedClips.filterNot { it.id == clip.id })
             }
         }
     }

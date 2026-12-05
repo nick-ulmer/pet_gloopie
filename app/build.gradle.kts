@@ -40,9 +40,9 @@ android {
     }
 
     androidResources {
-        // Prevent AAPT from compressing binary 3D/shader/lighting assets so Filament and
-        // SceneView can memory-map or stream them rapidly without decompression overhead.
-        noCompress += listOf("glb", "gltf", "ktx", "filamat")
+        // Prevent AAPT from compressing binary 3D/shader/lighting/audio assets so Filament,
+        // SceneView, and SoundPool can memory-map or openFd them directly without decompression.
+        noCompress += listOf("glb", "gltf", "ktx", "filamat", "wav", "ogg", "mp3")
     }
 }
 

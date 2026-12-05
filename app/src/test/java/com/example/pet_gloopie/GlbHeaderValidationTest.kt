@@ -33,9 +33,25 @@ class GlbHeaderValidationTest {
         )
         val dir = candidateDirs.firstOrNull { it.isDirectory } ?: return
         val glbs = dir.listFiles { f -> f.extension == "glb" }.orEmpty()
-        assertTrue("Expected placeholder GLB assets in ${dir.path}", glbs.isNotEmpty())
+        assertTrue("Expected at least 9 placeholder GLB assets in ${dir.path}", glbs.size >= 9)
         for (file in glbs) {
             assertTrue("Invalid GLB header in ${file.name}", GlbHeaderValidator.isValidGlb(file.readBytes()))
+        }
+
+        val wavs = dir.listFiles { f -> f.extension == "wav" }.orEmpty()
+        assertTrue("Expected 7 placeholder WAV SFX in ${dir.path}", wavs.size >= 7)
+        for (wav in wavs) {
+            val bytes = wav.readBytes()
+            assertTrue("Short WAV header in ${wav.name}", bytes.size > 44)
+            assertTrue("Missing RIFF magic in ${wav.name}", String(bytes, 0, 4) == "RIFF")
+            assertTrue("Missing WAVE magic in ${wav.name}", String(bytes, 8, 4) == "WAVE")
+        }
+
+        val pngs = dir.listFiles { f -> f.extension == "png" }.orEmpty()
+        assertTrue("Expected 4 placeholder PNG icons in ${dir.path}", pngs.size >= 4)
+        for (png in pngs) {
+            val bytes = png.readBytes()
+            assertTrue("Invalid PNG signature in ${png.name}", bytes.size > 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte())
         }
     }
 }

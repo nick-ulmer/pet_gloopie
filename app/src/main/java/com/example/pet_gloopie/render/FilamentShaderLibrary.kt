@@ -171,19 +171,21 @@ class FilamentShaderLibrary(private val engine: Engine) {
                 vec3 l = normalize(-materialParams.sunDir);
                 float ndotl = dot(n, l);
 
-                float shadowBand = smoothstep(-0.18, -0.06, ndotl);
+                float shadowBand = smoothstep(-0.18, -0.04, ndotl);
                 float highBand = smoothstep(0.45, 0.56, ndotl);
-                float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.36;
+                float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.38;
 
-                vec3 shadeColor = albedo * vec3(0.42, 0.48, 0.68);
-                vec3 litColor = albedo * 0.94;
+                // emissive.a = 3.26 compensates Filament's default EV scaling (2^(w-3)/1.2 ≈ 1.0)
+                vec3 boosted = pow(max(albedo, vec3(0.0001)), vec3(0.92));
+                vec3 shadeColor = boosted * vec3(0.45, 0.55, 0.78);
+                vec3 litColor = boosted * 1.02;
                 vec3 celColor = mix(shadeColor, litColor, shadowBand);
-                celColor += albedo * (highBand * 0.24) + vec3(0.78, 0.94, 1.0) * rim;
+                celColor += boosted * (highBand * 0.24) + vec3(0.80, 0.96, 1.0) * rim;
 
-                material.baseColor = vec4(albedo * 0.08, 1.0);
+                material.baseColor = vec4(albedo * 0.04, 1.0);
                 material.roughness = 0.95;
                 material.metallic = 0.0;
-                material.emissive = vec4(celColor, 1.0);
+                material.emissive = vec4(celColor, 3.26);
             }
         """.trimIndent()
 
@@ -218,7 +220,7 @@ class FilamentShaderLibrary(private val engine: Engine) {
                 material.baseColor = vec4(albedo, 1.0);
                 material.roughness = 0.30;
                 material.metallic = 0.04;
-                material.emissive = vec4(materialParams.rimColor * fresnel * 0.72, 1.0);
+                material.emissive = vec4(materialParams.rimColor * fresnel * 0.72, 3.26);
             }
         """.trimIndent()
 
@@ -250,7 +252,7 @@ class FilamentShaderLibrary(private val engine: Engine) {
                     material.baseColor = vec4(materialParams.holoPrimary * 0.12, 1.0);
                     material.roughness = 0.25;
                     material.metallic = 0.15;
-                    material.emissive = vec4(col, 1.0);
+                    material.emissive = vec4(col, 3.26);
                 }
                 """.trimIndent()
             )

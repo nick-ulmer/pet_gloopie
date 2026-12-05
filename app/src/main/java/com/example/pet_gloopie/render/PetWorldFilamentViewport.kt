@@ -32,6 +32,7 @@ import com.example.pet_gloopie.model.ShaderVisualMode
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.SwapChain
@@ -351,17 +352,18 @@ fun PetWorldFilamentViewport(
         }
     }
 
-    // Load or unload transient 3D prop (Aqua Berry or Beach Ball) during care interactions
+    // Load or unload transient 3D prop (Aqua Berry, Beach Ball, Nap Cushion, or Bubble Sponge)
     LaunchedEffect(worldState.value, activePropAssetPath) {
         val holder = worldState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         if (activePropAssetPath == null) {
             holder.unloadProp()
         } else {
+            val resolvedPath = assetCatalog.resolvePropAssetPath(activePropAssetPath)
             runCatching {
-                val buf = assetCatalog.readAssetBytes(activePropAssetPath)
+                val buf = assetCatalog.readAssetBytes(resolvedPath)
                 if (!holder.isDestroyed) {
-                    holder.loadProp(buf)
+                    holder.loadProp(buf, resolvedPath)
                 }
             }
         }
@@ -410,8 +412,11 @@ private class PetWorldEngineHolder(
         private set
     private var envAsset: FilamentAsset? = null
     private var propAsset: FilamentAsset? = null
+    private var propAssetLabel: String = ""
 
     private var palEntitySet = emptySet<Int>()
+    private var eyeMaterialInstance: MaterialInstance? = null
+    private var propClockSec = 0f
     private var currentClipIndex = 0
     private var currentClipTimeSec = 0f
     private var previousClipIndex = -1
@@ -460,6 +465,7 @@ private class PetWorldEngineHolder(
         scene.addEntities(asset.entities)
         palAsset = asset
         palEntitySet = asset.renderableEntities.toSet()
+        eyeMaterialInstance = FilamentLightingHelper.findEyeMaterialInstance(asset)
 
         currentClipIndex = 0
         currentClipTimeSec = 0f
@@ -470,6 +476,7 @@ private class PetWorldEngineHolder(
 
     fun unloadPal() {
         shaderLib.clearCapturedMaterials()
+        eyeMaterialInstance = null
         palAsset?.let { asset ->
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
@@ -478,13 +485,15 @@ private class PetWorldEngineHolder(
         }
     }
 
-    fun loadProp(buffer: java.nio.Buffer) {
+    fun loadProp(buffer: java.nio.Buffer, label: String = "") {
         unloadProp()
         val asset = assetLoader.createAsset(buffer) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
         scene.addEntities(asset.entities)
         propAsset = asset
+        propAssetLabel = label
+        propClockSec = 0f
     }
 
     fun unloadProp() {
@@ -492,6 +501,7 @@ private class PetWorldEngineHolder(
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
             propAsset = null
+            propAssetLabel = ""
         }
     }
 
@@ -513,7 +523,11 @@ private class PetWorldEngineHolder(
         // Update Pal world position & skeletal animation
         palAsset?.let { asset ->
             var offsetX = 0f
-            val offsetY = 0f
+            val restingOnCushion = propAsset != null && (
+                propAssetLabel.contains("cushion", ignoreCase = true) ||
+                    propAssetLabel.contains("bed", ignoreCase = true)
+                )
+            val offsetY = if (restingOnCushion) 0.16f else 0f
             var offsetZ = 0f
             var yawDeg = cfg.modelYawDegrees
 
@@ -533,11 +547,12 @@ private class PetWorldEngineHolder(
             if (rootInst != 0) {
                 val transform = FilamentLightingHelper.buildNormalizedGroundTransform(
                     asset = asset,
-                    targetExtentMeters = 1.15f * cfg.modelScaleMultiplier,
+                    targetExtentMeters = 1.08f * cfg.modelScaleMultiplier,
                     worldOffsetX = offsetX,
                     worldOffsetY = offsetY,
                     worldOffsetZ = offsetZ,
                     yawDegrees = yawDeg,
+                    preferVerticalSpan = true,
                 )
                 tm.setTransform(rootInst, transform)
             }
@@ -581,20 +596,51 @@ private class PetWorldEngineHolder(
 
                 animator.updateBoneMatrices()
             }
+            FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
+            FilamentLightingHelper.applyEyeAtlasExpression(
+                eyeInstance = eyeMaterialInstance,
+                actionState = actionState,
+                clockSec = worldClockSec,
+            )
         }
 
-        // Gently bob & spin any active 3D care prop (Berry or Ball) in front of Gloopie
+        // Position active 3D care prop appropriately (grounded cozy cushion vs bobbing toys/snacks)
         propAsset?.let { prop ->
+            val propAnim = prop.instance.animator
+            if (propAnim.animationCount > 0) {
+                propClockSec += dtSec
+                val propDur = propAnim.getAnimationDuration(0).coerceAtLeast(0.1f)
+                propAnim.applyAnimation(0, propClockSec % propDur)
+                propAnim.updateBoneMatrices()
+            }
             val rootInst = tm.getInstance(prop.root)
             if (rootInst != 0) {
-                val bob = abs(sin(worldClockSec * 4.5f)) * 0.14f
-                val spin = (worldClockSec * 90f) % 360f
+                val isCushion = propAssetLabel.contains("cushion", ignoreCase = true)
+                val isBed = propAssetLabel.contains("bed", ignoreCase = true)
+                val isSphere = propAssetLabel.contains("pal_sphere", ignoreCase = true)
+                val isSponge = propAssetLabel.contains("sponge", ignoreCase = true)
+                val grounded = isCushion || isBed
+                val bob = if (grounded) 0f else abs(sin(worldClockSec * 4.5f)) * 0.14f
+                val spin = if (grounded) 18f else if (isSphere) 0f else (worldClockSec * 90f) % 360f
                 val transform = FilamentLightingHelper.buildNormalizedGroundTransform(
                     asset = prop,
-                    targetExtentMeters = 0.36f,
-                    worldOffsetX = 0.38f,
-                    worldOffsetY = bob,
-                    worldOffsetZ = 0.62f,
+                    targetExtentMeters = when {
+                        isCushion || isBed -> 0.96f
+                        isSphere -> 0.25f
+                        else -> 0.30f
+                    },
+                    worldOffsetX = when {
+                        grounded -> 0.0f
+                        isSponge -> -0.52f
+                        isSphere -> 0.62f
+                        else -> 0.54f
+                    },
+                    worldOffsetY = if (grounded) 0.0f else bob,
+                    worldOffsetZ = when {
+                        grounded -> 0.06f
+                        isSponge -> 0.54f
+                        else -> 0.56f
+                    },
                     yawDegrees = spin,
                 )
                 tm.setTransform(rootInst, transform)
