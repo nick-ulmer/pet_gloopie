@@ -1,10 +1,14 @@
 package com.example.pet_gloopie.render
 
+import android.graphics.Bitmap
 import com.example.pet_gloopie.model.ShaderVisualMode
 import com.google.android.filament.Engine
 import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
+import com.google.android.filament.Texture
+import com.google.android.filament.TextureSampler
 import com.google.android.filament.VertexBuffer
+import com.google.android.filament.android.TextureHelper
 import com.google.android.filament.filamat.MaterialBuilder
 import com.google.android.filament.gltfio.FilamentAsset
 import java.nio.ByteBuffer
@@ -32,12 +36,21 @@ class FilamentShaderLibrary(private val engine: Engine) {
     private var rimColorMaterial: Material? = null
     private var rimBasicMaterial: Material? = null
     private var holoMaterial: Material? = null
+    private var eyeAtlasMaterial: Material? = null
+    private var activeEyeAtlasTexture: Texture? = null
+    private var activeEyeAtlasInstance: MaterialInstance? = null
+    private val eyeSampler = TextureSampler(
+        TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
+        TextureSampler.MagFilter.LINEAR,
+        TextureSampler.WrapMode.REPEAT,
+    )
 
     /**
      * Snapshot of original `gltfio` materials per `(entity, primitiveIndex)` so returning to
      * [ShaderVisualMode.PBR_NATIVE] restores exact original PBR textures & shading instantaneously.
      */
     private val originalMaterials = mutableMapOf<Int, MutableList<MaterialInstance>>()
+    private val swappedEyeOriginals = mutableListOf<Triple<Int, Int, MaterialInstance>>()
 
     fun captureOriginalMaterials(asset: FilamentAsset) {
         if (isDestroyed) return
@@ -75,7 +88,10 @@ class FilamentShaderLibrary(private val engine: Engine) {
                 val rInst = rm.getInstance(entity)
                 if (rInst == 0) continue
                 for ((primIdx, origMat) in mats.withIndex()) {
-                    rm.setMaterialInstanceAt(rInst, primIdx, origMat)
+                    val eyeOverride = activeEyeAtlasInstance
+                    val isSwappedEye = eyeOverride != null &&
+                        swappedEyeOriginals.any { it.first == entity && it.second == primIdx }
+                    rm.setMaterialInstanceAt(rInst, primIdx, if (isSwappedEye) eyeOverride else origMat)
                 }
             }
             destroyInstances(previousOverrides)
@@ -276,10 +292,137 @@ class FilamentShaderLibrary(private val engine: Engine) {
     }
 
     fun clearCapturedMaterials() {
+        restoreOriginalMaterials(null)
+    }
+
+    /**
+     * Restores every glTF-owned [MaterialInstance] onto [asset] and destroys any custom override or
+     * eye-atlas material instances so `AssetLoader.destroyAsset(...)` and
+     * `materialProvider.destroyMaterials()` never see leaked or foreign instances.
+     */
+    fun restoreOriginalMaterials(asset: FilamentAsset?) {
+        if (isDestroyed) return
+        val rm = engine.renderableManager
+
+        for ((entity, primIdx, origMat) in swappedEyeOriginals) {
+            val rInst = rm.getInstance(entity)
+            if (rInst != 0 && primIdx < rm.getPrimitiveCount(rInst)) {
+                rm.setMaterialInstanceAt(rInst, primIdx, origMat)
+            }
+        }
+        swappedEyeOriginals.clear()
+
+        for ((entity, mats) in originalMaterials) {
+            val rInst = rm.getInstance(entity)
+            if (rInst == 0) continue
+            val count = rm.getPrimitiveCount(rInst)
+            for ((primIdx, origMat) in mats.withIndex()) {
+                if (primIdx < count) {
+                    rm.setMaterialInstanceAt(rInst, primIdx, origMat)
+                }
+            }
+        }
+        if (asset != null && originalMaterials.isEmpty()) {
+            // Nothing additional to restore
+        }
         originalMaterials.clear()
+
         val old = activeOverrideInstances.toList()
         activeOverrideInstances.clear()
         destroyInstances(old)
+        activeEyeAtlasInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+        activeEyeAtlasInstance = null
+        activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
+        activeEyeAtlasTexture = null
+    }
+
+    /**
+     * Installs our custom PBR-Native alpha-masked UV-offset shader onto Palworld's 2x4 eye
+     * primitive (`MI_OctopusGirl_Eye` / `_Neutral_Eye`) so Gloopie blinks and changes mood
+     * expressions smoothly without breaking PBR body/brow textures.
+     */
+    fun installEyeAtlasMaterial(asset: FilamentAsset, eyeBitmap: Bitmap?): MaterialInstance? {
+        if (isDestroyed || eyeBitmap == null) return null
+        val targetEyeMi = asset.instance.materialInstances.firstOrNull { mi ->
+            mi.name.contains("eye", ignoreCase = true)
+        } ?: return null
+
+        val targetName = targetEyeMi.name
+        val rm = engine.renderableManager
+        for (entity in asset.renderableEntities) {
+            val rInst = rm.getInstance(entity)
+            if (rInst == 0) continue
+            val primCount = rm.getPrimitiveCount(rInst)
+            for (p in 0 until primCount) {
+                val currentMat = rm.getMaterialInstanceAt(rInst, p)
+                if (currentMat.name == targetName) {
+                    val mat = eyeAtlasMaterial ?: buildEyeAtlasMaterial().also { eyeAtlasMaterial = it }
+                    val tex = Texture.Builder()
+                        .width(eyeBitmap.width)
+                        .height(eyeBitmap.height)
+                        .levels(0xFF)
+                        .sampler(Texture.Sampler.SAMPLER_2D)
+                        .format(Texture.InternalFormat.SRGB8_A8)
+                        .usage(Texture.Usage.DEFAULT or Texture.Usage.GEN_MIPMAPPABLE)
+                        .build(engine)
+                    TextureHelper.setBitmap(engine, tex, 0, eyeBitmap)
+                    tex.generateMipmaps(engine)
+
+                    val inst = mat.createInstance()
+                    inst.setParameter("eyeMap", tex, eyeSampler)
+                    inst.setParameter("uvOffset", 0.0f, 0.0f)
+
+                    if (currentMat != activeEyeAtlasInstance) {
+                        swappedEyeOriginals.add(Triple(entity, p, currentMat))
+                    }
+                    rm.setMaterialInstanceAt(rInst, p, inst)
+                    activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
+                    activeEyeAtlasInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+                    activeEyeAtlasTexture = tex
+                    activeEyeAtlasInstance = inst
+                    return inst
+                }
+            }
+        }
+        return null
+    }
+
+    fun updateEyeAtlasOffset(uOffset: Float, vOffset: Float) {
+        if (isDestroyed) return
+        activeEyeAtlasInstance?.setParameter("uvOffset", uOffset, vOffset)
+    }
+
+    private fun buildEyeAtlasMaterial(): Material {
+        val builder = MaterialBuilder()
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(MaterialBuilder.TargetApi.OPENGL)
+            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+            .name("GloopieEyePbrAtlas")
+            .shading(MaterialBuilder.Shading.LIT)
+            .blending(MaterialBuilder.BlendingMode.MASKED)
+            .maskThreshold(0.3333f)
+            .doubleSided(true)
+            .require(MaterialBuilder.VertexAttribute.UV0)
+            .samplerParameter(
+                MaterialBuilder.SamplerType.SAMPLER_2D,
+                MaterialBuilder.SamplerFormat.FLOAT,
+                MaterialBuilder.ParameterPrecision.DEFAULT,
+                "eyeMap",
+            )
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "uvOffset")
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    prepareMaterial(material);
+                    vec2 uv = vec2(getUV0().x, 1.0 - getUV0().y) + materialParams.uvOffset;
+                    vec4 tex = texture(materialParams_eyeMap, uv);
+                    material.baseColor = tex;
+                    material.roughness = 0.15;
+                    material.metallic = 0.0;
+                }
+                """.trimIndent()
+            )
+        return compilePackage(builder)
     }
 
     fun destroy() {
@@ -288,6 +431,10 @@ class FilamentShaderLibrary(private val engine: Engine) {
         originalMaterials.clear()
         activeOverrideInstances.forEach { runCatching { engine.destroyMaterialInstance(it) } }
         activeOverrideInstances.clear()
+        activeEyeAtlasInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+        activeEyeAtlasInstance = null
+        activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
+        activeEyeAtlasTexture = null
         compiledMaterials.forEach { runCatching { engine.destroyMaterial(it) } }
         compiledMaterials.clear()
         toonColorMaterial = null
@@ -295,5 +442,6 @@ class FilamentShaderLibrary(private val engine: Engine) {
         rimColorMaterial = null
         rimBasicMaterial = null
         holoMaterial = null
+        eyeAtlasMaterial = null
     }
 }

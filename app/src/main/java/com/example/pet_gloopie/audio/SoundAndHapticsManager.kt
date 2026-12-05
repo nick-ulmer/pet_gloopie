@@ -77,19 +77,28 @@ class SoundAndHapticsManager(
 
     /** Plays the sound cue mapped to a virtual-pet care button, unless muted. */
     fun playInteraction(interaction: PetInteraction, muted: Boolean) {
+        val cue = when (interaction) {
+            PetInteraction.PET -> "pet"
+            PetInteraction.FEED -> "eat"
+            PetInteraction.CAKE -> "cake"
+            PetInteraction.PLAY -> "play"
+            PetInteraction.NAP -> "nap"
+            PetInteraction.BED -> "bed"
+            PetInteraction.WAVE -> "wave"
+            PetInteraction.SPLASH -> "splash"
+            PetInteraction.INKJET -> "inkjet"
+            PetInteraction.JUMP -> "jump"
+            PetInteraction.BONK -> "bonk"
+        }
+        playInteractionKey(cue, muted, lightHaptic = interaction == PetInteraction.WAVE)
+    }
+
+    fun playInteractionKey(cue: String, muted: Boolean, lightHaptic: Boolean = true) {
         if (!muted) {
-            val cue = when (interaction) {
-                PetInteraction.PET -> "pet"
-                PetInteraction.FEED -> "eat"
-                PetInteraction.PLAY -> "play"
-                PetInteraction.NAP -> "nap"
-                PetInteraction.WAVE -> "wave"
-                PetInteraction.SPLASH -> "splash"
-            }
             val pitchJitter = Random.nextFloat() * 0.08f + 0.96f
             playCue(cue, volume = 0.85f, rate = pitchJitter)
         }
-        triggerHaptic(light = interaction == PetInteraction.WAVE)
+        triggerHaptic(light = lightHaptic)
     }
 
     /** Plays a celebratory chime and crisp double-pulse haptic when the pet levels up. */

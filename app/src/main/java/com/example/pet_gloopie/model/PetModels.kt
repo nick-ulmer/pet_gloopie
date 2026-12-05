@@ -103,19 +103,81 @@ enum class PetActionState(
 }
 
 /**
- * High-level care interactions the user can trigger in Pet World mode.
+ * Eye expressions available on Palworld's 2x4 sprite sheet (`T_OctopusGirl_Eye_B.png`).
+ */
+enum class PalEyeExpression(
+    val label: String,
+    val uOffset: Float,
+    val vOffset: Float,
+) {
+    AUTO("Auto", 0.0f, 0.0f),
+    NORMAL("Normal", 0.0f, 0.0f),
+    HAPPY("Happy", 0.5f, 0.0f),
+    CALM("Calm", 0.0f, 0.25f),
+    FIERCE("Focused", 0.5f, 0.25f),
+    SLEEPY("Sleepy", 0.0f, 0.50f),
+    TEARY("Teary", 0.5f, 0.50f),
+    WINK("Wink", 0.0f, 0.75f),
+    DIZZY("Dizzy", 0.5f, 0.75f),
+}
+
+/**
+ * Camera / player presence mode inside Pet World.
+ */
+enum class CameraNavMode(
+    val label: String,
+    val shortBadge: String,
+) {
+    ORBIT("Orbit & Pan Camera", "Orbit"),
+    FIRST_PERSON("First-Person Hands", "1P POV"),
+    THIRD_PERSON("Gray Buddy Avatar", "3P"),
+}
+
+/**
+ * Multi-stage skeletal animation chains automatically resolved against loaded glTF clips.
+ */
+enum class AnimationSequencePreset(
+    val label: String,
+    val clipSuffixChain: List<String>,
+) {
+    SLEEP_CYCLE("Sleep Cycle", listOf("SleepStart", "SleepLoop", "SleepEnd")),
+    INKJET_COMBO("InkJet Skill", listOf("InkJet_Start", "InkJet_Loop", "InkJet_End")),
+    JUMP_HOP("Hop & Land", listOf("JumpStart", "JumpLoop", "JumpEnd")),
+    AQUA_CAST("Aqua Cast", listOf("FarSkill_Start", "FarSkill_Action", "FarSkill_End")),
+    CARRY_WALK("Pick & Walk", listOf("Carrying_Start", "Carrying", "Transport")),
+}
+
+/**
+ * Interactive world hotspot inside the explorable island dioramas.
+ */
+data class WorldStation(
+    val id: String,
+    val label: String,
+    val worldX: Float,
+    val worldZ: Float,
+    val interaction: PetInteraction,
+)
+
+/**
+ * High-level interactive actions & toys the user can trigger in Pet World mode.
  */
 enum class PetInteraction(
     val label: String,
     val targetActionState: PetActionState,
     val propAssetPath: String? = null,
+    val sequencePreset: AnimationSequencePreset? = null,
 ) {
     PET("Pet", PetActionState.HAPPY, null),
-    FEED("Feed", PetActionState.EAT, "placeholders/prop_berry_placeholder.glb"),
-    PLAY("Play", PetActionState.PLAY, "placeholders/prop_ball_placeholder.glb"),
-    NAP("Nap", PetActionState.SLEEP, "placeholders/prop_cushion_placeholder.glb"),
+    FEED("Berry", PetActionState.EAT, "placeholders/prop_berry_placeholder.glb"),
+    CAKE("Cake", PetActionState.EAT, "props/cake_set.glb"),
+    PLAY("Sphere", PetActionState.PLAY, "placeholders/prop_ball_placeholder.glb"),
+    NAP("Cushion", PetActionState.SLEEP, "placeholders/prop_cushion_placeholder.glb", AnimationSequencePreset.SLEEP_CYCLE),
+    BED("Straw Bed", PetActionState.SLEEP, "props/pal_bed_primitive.glb", AnimationSequencePreset.SLEEP_CYCLE),
     WAVE("Wave", PetActionState.WAVE, null),
     SPLASH("Splash", PetActionState.SPLASH, "placeholders/prop_sponge_placeholder.glb"),
+    INKJET("InkJet", PetActionState.SPLASH, null, AnimationSequencePreset.INKJET_COMBO),
+    JUMP("Hop!", PetActionState.PLAY, null, AnimationSequencePreset.JUMP_HOP),
+    BONK("Bonk", PetActionState.HAPPY, null),
 }
 
 /**
@@ -213,6 +275,47 @@ data class PlaybackConfig(
     val modelYawDegrees: Float = 0f,
     val modelScaleMultiplier: Float = 1.0f,
     val morphWeights: List<Float> = emptyList(),
+    val showGrid: Boolean = false,
+    val autoFlowToIdle: Boolean = true,
+    val eyeExpression: PalEyeExpression = PalEyeExpression.AUTO,
+    val autoBlinkEnabled: Boolean = true,
+)
+
+/**
+ * Lightweight 60Hz scene state keyframe recorded during live play with zero GPU readback cost,
+ * used by the second-pass offline Filament renderer to output smooth constant-FPS MP4 video.
+ */
+data class RecordedFrameSample(
+    val timeSec: Float,
+    val palX: Float,
+    val palY: Float,
+    val palZ: Float,
+    val palYawDeg: Float,
+    val clipIndex: Int,
+    val clipTimeSec: Float,
+    val prevClipIndex: Int,
+    val prevClipTimeSec: Float,
+    val crossFadeAlpha: Float,
+    val eyeUOffset: Float,
+    val eyeVOffset: Float,
+    val propAssetPath: String?,
+    val propX: Float,
+    val propY: Float,
+    val propZ: Float,
+    val propYawDeg: Float,
+    val propClipTimeSec: Float,
+    val cameraEye: FloatArray,
+    val cameraCenter: FloatArray,
+    val cameraUp: FloatArray,
+)
+
+/** Full timeline captured during Pass 1 video recording for deterministic Pass 2 MP4 render. */
+data class RecordedTimeline(
+    val pal: PalAssetOption,
+    val environment: EnvironmentOption?,
+    val timeOfDayMode: TimeOfDayMode,
+    val durationSec: Float,
+    val samples: List<RecordedFrameSample>,
 )
 
 /** Metadata for a portrait MP4 video clip recorded from the live 3D surface. */

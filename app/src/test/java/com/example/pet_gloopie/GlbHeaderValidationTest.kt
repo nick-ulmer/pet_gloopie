@@ -33,7 +33,7 @@ class GlbHeaderValidationTest {
         )
         val dir = candidateDirs.firstOrNull { it.isDirectory } ?: return
         val glbs = dir.listFiles { f -> f.extension == "glb" }.orEmpty()
-        assertTrue("Expected at least 9 placeholder GLB assets in ${dir.path}", glbs.size >= 9)
+        assertTrue("Expected at least 12 placeholder GLB assets in ${dir.path}", glbs.size >= 12)
         for (file in glbs) {
             assertTrue("Invalid GLB header in ${file.name}", GlbHeaderValidator.isValidGlb(file.readBytes()))
         }

@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,16 +32,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Loop
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -66,7 +73,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,14 +83,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.pet_gloopie.game.PetGameEngine
+import com.example.pet_gloopie.model.AnimationSequencePreset
+import com.example.pet_gloopie.model.CameraNavMode
+import com.example.pet_gloopie.model.PalEyeExpression
 import com.example.pet_gloopie.model.PetInteraction
 import com.example.pet_gloopie.model.RendererPrototypeMode
 import com.example.pet_gloopie.model.ShaderVisualMode
@@ -90,6 +102,8 @@ import com.example.pet_gloopie.render.FilamentStudioViewport
 import com.example.pet_gloopie.render.PetWorldFilamentViewport
 import com.example.pet_gloopie.render.SceneViewViewport
 import java.util.Locale
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Root portrait Jetpack Compose application shell hosting all three selectable 3D prototype
@@ -120,8 +134,6 @@ fun GloopieApp(
         // 1. Active 3D Prototype Engine Viewport (full-bleed portrait stage)
         when (state.prototypeMode) {
             RendererPrototypeMode.PET_WORLD -> {
-                // Pet World always renders authentic native PBR diorama materials so Studio shader
-                // experiments (Toon Cel / Aqua Holo) never bleed unexpectedly into the virtual pet stage.
                 PetWorldFilamentViewport(
                     modifier = Modifier.fillMaxSize(),
                     pal = state.activePal,
@@ -131,10 +143,18 @@ fun GloopieApp(
                     playbackConfig = state.playbackConfig,
                     shaderMode = ShaderVisualMode.PBR_NATIVE,
                     lightingProfile = state.lightingProfile,
+                    navController = viewModel.navController,
+                    cameraNavMode = state.cameraNavMode,
+                    isTimelineRecording = state.isRecording,
+                    cameraResetNonce = state.cameraResetNonce,
                     onSurfaceReady = viewModel::registerActiveSurface,
                     onModelLoaded = viewModel::onModelLoaded,
                     onModelLoadError = viewModel::onModelLoadError,
-                    onTapPal = { viewModel.triggerPetInteraction(PetInteraction.PET) },
+                    onTapPal = { viewModel.triggerPetInteraction(PetInteraction.PET, keepPosition = true) },
+                    onTapWorldStation = viewModel::handleWorldStationTap,
+                    onTapEmptyGround = viewModel::handleEmptyGroundTap,
+                    onNonLoopClipFinished = viewModel::onClipPlaybackCompleted,
+                    onRecordFrameSample = viewModel::onRecordFrameSample,
                 )
             }
 
@@ -143,12 +163,13 @@ fun GloopieApp(
                     modifier = Modifier.fillMaxSize(),
                     pal = state.activePal,
                     playbackConfig = state.playbackConfig,
-                    shaderMode = state.shaderMode,
+                    shaderMode = ShaderVisualMode.PBR_NATIVE,
                     lightingProfile = state.lightingProfile,
                     onSurfaceReady = viewModel::registerActiveSurface,
                     onModelLoaded = viewModel::onModelLoaded,
                     onModelLoadError = viewModel::onModelLoadError,
                     onTapPal = { viewModel.triggerPetInteraction(PetInteraction.WAVE) },
+                    onNonLoopClipFinished = viewModel::onClipPlaybackCompleted,
                 )
             }
 
@@ -243,22 +264,69 @@ fun GloopieApp(
                     onToggleCleanHud = viewModel::toggleCleanHud,
                 )
 
-                // --- FLOATING REACTION / TOAST PILLS (bottom-aligned above dock so Pal stays clear) ---
+                // --- FLOATING REACTION / TOAST / OFFLINE RENDER PILLS ---
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
-                    contentAlignment = Alignment.BottomCenter,
                 ) {
+                    if (state.prototypeMode == RendererPrototypeMode.PET_WORLD && state.cameraNavMode != CameraNavMode.ORBIT) {
+                        VirtualMovePad(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 4.dp, bottom = 4.dp),
+                            onMoveChanged = { mx, my ->
+                                viewModel.navController.moveInputX = mx
+                                viewModel.navController.moveInputY = my
+                            },
+                        )
+                    }
+
+                    val pillAlignment = if (
+                        state.prototypeMode == RendererPrototypeMode.PET_WORLD &&
+                        state.cameraNavMode != CameraNavMode.ORBIT
+                    ) {
+                        Alignment.TopCenter
+                    } else {
+                        Alignment.BottomCenter
+                    }
                     Column(
+                        modifier = Modifier.align(pillAlignment),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (state.isRenderingVideo) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                tonalElevation = 6.dp,
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Rendering 30 FPS HD Video... ${(state.videoRenderProgress * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { state.videoRenderProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.width(180.dp),
+                                    )
+                                }
+                            }
+                        }
+
                         state.reactionBanner?.let { banner ->
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 tonalElevation = 6.dp,
                             ) {
                                 Text(
@@ -275,12 +343,14 @@ fun GloopieApp(
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.clickable { viewModel.dismissToast() },
                             ) {
                                 Text(
                                     text = toast,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -291,7 +361,11 @@ fun GloopieApp(
                 when (state.prototypeMode) {
                     RendererPrototypeMode.PET_WORLD -> PetWorldBottomDock(
                         state = state,
-                        onInteraction = viewModel::triggerPetInteraction,
+                        onInteraction = { viewModel.triggerPetInteraction(it) },
+                        onSelectCameraNav = viewModel::selectCameraNavMode,
+                        onToggleGrid = viewModel::toggleGrid,
+                        onResetCamera = viewModel::resetCamera,
+                        onBringPalHome = viewModel::bringPalToCenter,
                         onSelectClip = { idx -> viewModel.selectAnimationClip(idx) },
                         onOpenBindings = { viewModel.openSheet(ActiveModalSheet.CLIP_BINDINGS) },
                     )
@@ -299,14 +373,18 @@ fun GloopieApp(
                     RendererPrototypeMode.FILAMENT_STUDIO -> FilamentStudioBottomDock(
                         state = state,
                         onSelectClip = { idx -> viewModel.selectAnimationClip(idx) },
+                        onPlaySequence = viewModel::playAnimationSequence,
                         onTogglePlayPause = viewModel::togglePlayPause,
                         onToggleLoop = viewModel::toggleLoopEnabled,
+                        onToggleAutoFlow = viewModel::toggleAutoFlow,
                         onToggleTurntable = viewModel::toggleAutoTurntable,
+                        onToggleGrid = viewModel::toggleGrid,
                         onSetSpeed = viewModel::setPlaybackSpeed,
                         onScrub = viewModel::scrubNormalizedTime,
                         onSetCrossFade = viewModel::setCrossFadeDuration,
                         onSetScale = viewModel::setModelScaleMultiplier,
-                        onSelectShader = viewModel::selectShaderMode,
+                        onSelectEyeExpression = viewModel::setEyeExpression,
+                        onToggleAutoBlink = viewModel::toggleAutoBlink,
                         onSetMorphWeight = viewModel::setMorphWeight,
                         onResetMorphWeights = viewModel::resetMorphWeights,
                     )
@@ -388,8 +466,12 @@ private fun TopControlPanel(
                             null
                         },
                         label = {
+                            val shortPalName = when {
+                                pal.displayName.equals("Gloopie Primo", ignoreCase = true) -> "Primo"
+                                else -> pal.displayName
+                            }
                             Text(
-                                text = pal.displayName,
+                                text = shortPalName,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -484,10 +566,16 @@ private fun TopControlPanel(
 
             if (state.prototypeMode != RendererPrototypeMode.FILAMENT_STUDIO) {
                 state.environments.forEach { env ->
+                    val shortEnvName = when (env.id) {
+                        "env_meadow" -> "Meadow"
+                        "env_beach" -> "Cove"
+                        "env_lagoon" -> "Lagoon"
+                        else -> env.displayName
+                    }
                     FilterChip(
                         selected = env.id == state.selectedEnvironmentId,
                         onClick = { onSelectEnvironment(env.id) },
-                        label = { Text(env.displayName) },
+                        label = { Text(shortEnvName) },
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                         ),
@@ -527,84 +615,87 @@ private fun TopControlPanel(
 private fun PetWorldBottomDock(
     state: GloopieUiState,
     onInteraction: (PetInteraction) -> Unit,
+    onSelectCameraNav: (CameraNavMode) -> Unit,
+    onToggleGrid: () -> Unit,
+    onResetCamera: () -> Unit,
+    onBringPalHome: () -> Unit,
     onSelectClip: (Int) -> Unit,
     onOpenBindings: () -> Unit,
 ) {
-    val stats = state.petStats
-    val xpCap = PetGameEngine.xpForNextLevel(stats.level)
-    val moodLine = PetGameEngine.describeMood(stats)
-
     ElevatedCard(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Header: Pal level + mood diagnosis + Bindings button
+            // Header: Pal badges + Camera mode switcher + Grid + Reset + Clip bindings
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "Lv.${stats.level}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        state.elementBadgePathsByPal[state.selectedPalId].orEmpty().forEach { badgePath ->
-                            AssetBitmapIcon(
-                                assetPath = badgePath,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        Text(
-                            text = "${stats.xp}/$xpCap XP • ${state.currentActionState.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.elementBadgePathsByPal[state.selectedPalId].orEmpty().forEach { badgePath ->
+                        AssetBitmapIcon(
+                            assetPath = badgePath,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    Text(
-                        text = moodLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    CameraNavMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = state.cameraNavMode == mode,
+                            onClick = { onSelectCameraNav(mode) },
+                            label = { Text(mode.shortBadge, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
                 }
 
-                IconButton(onClick = onOpenBindings) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Configure clip state bindings",
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onToggleGrid, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.GridOn,
+                            contentDescription = "Toggle floor grid",
+                            tint = if (state.playbackConfig.showGrid) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(onClick = onResetCamera, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.MyLocation,
+                            contentDescription = "Reset camera",
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(onClick = onOpenBindings, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Configure clip state bindings",
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             }
 
-            // 5 Core Stat Bars (Hunger, Mood, Energy, Cleanliness, Bond)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                StatMeter("Hunger", stats.hunger, Color(0xFF4BE0B8), Modifier.weight(1f))
-                StatMeter("Mood", stats.mood, Color(0xFFFFD54F), Modifier.weight(1f))
-                StatMeter("Energy", stats.energy, Color(0xFF38B6FF), Modifier.weight(1f))
-                StatMeter("Clean", stats.cleanliness, Color(0xFF7BE8FF), Modifier.weight(1f))
-                StatMeter("Bond", stats.affection, Color(0xFFFF6E9F), Modifier.weight(1f))
-            }
-
-            // Interactive Care Action Row (prefers extracted PNG icons for Feed/Play when present)
+            // Interactive Prop & Emote Toybox Row (Tap Gloopie, Props, or Island Landmarks!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -613,29 +704,50 @@ private fun PetWorldBottomDock(
             ) {
                 PetActionButton("Pet", Icons.Rounded.Favorite) { onInteraction(PetInteraction.PET) }
                 PetActionButton(
-                    label = "Feed",
+                    label = "Berry",
                     icon = Icons.Rounded.Cookie,
                     iconAssetPath = state.careIconsByInteraction[PetInteraction.FEED],
                 ) { onInteraction(PetInteraction.FEED) }
                 PetActionButton(
-                    label = "Play",
+                    label = "Cake",
+                    icon = Icons.Rounded.Cake,
+                    iconAssetPath = state.careIconsByInteraction[PetInteraction.CAKE],
+                ) { onInteraction(PetInteraction.CAKE) }
+                PetActionButton(
+                    label = "Sphere",
                     icon = Icons.Rounded.SportsVolleyball,
                     iconAssetPath = state.careIconsByInteraction[PetInteraction.PLAY],
                 ) { onInteraction(PetInteraction.PLAY) }
                 PetActionButton(
-                    label = if (stats.isSleeping) "Wake" else "Nap",
+                    label = if (state.currentActionState == com.example.pet_gloopie.model.PetActionState.SLEEP) "Wake" else "Cushion",
                     icon = Icons.Rounded.Bedtime,
-                    iconAssetPath = state.careIconsByInteraction[PetInteraction.NAP],
                 ) { onInteraction(PetInteraction.NAP) }
-                PetActionButton("Wave", Icons.Rounded.WavingHand) { onInteraction(PetInteraction.WAVE) }
+                PetActionButton(
+                    label = "Bed",
+                    icon = Icons.Rounded.Bedtime,
+                    iconAssetPath = state.careIconsByInteraction[PetInteraction.BED],
+                ) { onInteraction(PetInteraction.BED) }
                 PetActionButton(
                     label = "Splash",
                     icon = Icons.Rounded.WaterDrop,
                     iconAssetPath = state.careIconsByInteraction[PetInteraction.SPLASH],
                 ) { onInteraction(PetInteraction.SPLASH) }
+                PetActionButton(
+                    label = "InkJet",
+                    icon = Icons.Rounded.FlashOn,
+                    iconAssetPath = state.careIconsByInteraction[PetInteraction.INKJET],
+                ) { onInteraction(PetInteraction.INKJET) }
+                PetActionButton(
+                    label = "Hop!",
+                    icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
+                    iconAssetPath = state.careIconsByInteraction[PetInteraction.JUMP],
+                ) { onInteraction(PetInteraction.JUMP) }
+                PetActionButton("Wave", Icons.Rounded.WavingHand) { onInteraction(PetInteraction.WAVE) }
+                PetActionButton("Bonk", Icons.Rounded.Refresh) { onInteraction(PetInteraction.BONK) }
+                PetActionButton("Center", Icons.Rounded.MyLocation, onClick = onBringPalHome)
             }
 
-            // Quick Native Clip Strip (dynamic from loaded .glb!)
+            // Quick Native Clip Strip (dynamic from loaded .glb — tapping any clip cancels roaming)
             if (state.discoveredClips.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -645,7 +757,7 @@ private fun PetWorldBottomDock(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Clips:",
+                        text = "${state.currentActionState.label} • Clips:",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -666,14 +778,18 @@ private fun PetWorldBottomDock(
 private fun FilamentStudioBottomDock(
     state: GloopieUiState,
     onSelectClip: (Int) -> Unit,
+    onPlaySequence: (AnimationSequencePreset) -> Unit,
     onTogglePlayPause: () -> Unit,
     onToggleLoop: () -> Unit,
+    onToggleAutoFlow: () -> Unit,
     onToggleTurntable: () -> Unit,
+    onToggleGrid: () -> Unit,
     onSetSpeed: (Float) -> Unit,
     onScrub: (Float?) -> Unit,
     onSetCrossFade: (Float) -> Unit,
     onSetScale: (Float) -> Unit,
-    onSelectShader: (ShaderVisualMode) -> Unit,
+    onSelectEyeExpression: (PalEyeExpression) -> Unit,
+    onToggleAutoBlink: () -> Unit,
     onSetMorphWeight: (Int, Float) -> Unit,
     onResetMorphWeights: () -> Unit,
 ) {
@@ -684,6 +800,7 @@ private fun FilamentStudioBottomDock(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -693,7 +810,7 @@ private fun FilamentStudioBottomDock(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Dynamic Clip Selector
+            // Dynamic Clip Selector (Raw 35-clip Inspector)
             if (state.discoveredClips.isEmpty()) {
                 Text(
                     text = "No animation clips found in this .glb",
@@ -722,48 +839,77 @@ private fun FilamentStudioBottomDock(
                 }
             }
 
-            // Playback Transport & Speed Controls
+            // Multi-Stage Animation Chain Presets (Start -> Loop -> End -> Idle)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Chains:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                AnimationSequencePreset.entries.forEach { preset ->
                     FilterChip(
-                        selected = cfg.isPlaying,
-                        onClick = onTogglePlayPause,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (cfg.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        label = { Text(if (cfg.isPlaying) "Pause" else "Play") },
-                    )
-                    FilterChip(
-                        selected = cfg.loopEnabled,
-                        onClick = onToggleLoop,
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Loop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("Loop") },
-                    )
-                    FilterChip(
-                        selected = cfg.autoTurntable,
-                        onClick = onToggleTurntable,
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("Spin") },
+                        selected = false,
+                        onClick = { onPlaySequence(preset) },
+                        label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
                     )
                 }
+            }
 
-                Text(
-                    text = "${String.format(Locale.US, "%.2fx", cfg.playbackSpeed)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+            // Playback Transport, Flow-to-Idle, Spin & Grid Controls
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = cfg.isPlaying,
+                    onClick = onTogglePlayPause,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (cfg.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = { Text(if (cfg.isPlaying) "Pause" else "Play") },
+                )
+                FilterChip(
+                    selected = cfg.loopEnabled,
+                    onClick = onToggleLoop,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Loop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Loop") },
+                )
+                FilterChip(
+                    selected = cfg.autoFlowToIdle,
+                    onClick = onToggleAutoFlow,
+                    label = { Text("Flow->Idle", style = MaterialTheme.typography.labelSmall) },
+                )
+                FilterChip(
+                    selected = cfg.autoTurntable,
+                    onClick = onToggleTurntable,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Spin") },
+                )
+                FilterChip(
+                    selected = cfg.showGrid,
+                    onClick = onToggleGrid,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("Grid") },
                 )
             }
 
@@ -776,6 +922,7 @@ private fun FilamentStudioBottomDock(
                     Text(
                         text = if (cfg.manualNormalizedTime != null) "Scrub" else "Speed",
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.width(46.dp),
                     )
                     Slider(
@@ -808,6 +955,7 @@ private fun FilamentStudioBottomDock(
                     Text(
                         text = "Blend: ${String.format(Locale.US, "%.2fs", cfg.crossFadeDurationSec)}",
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Slider(
                         value = cfg.crossFadeDurationSec,
@@ -819,6 +967,7 @@ private fun FilamentStudioBottomDock(
                     Text(
                         text = "Scale: ${String.format(Locale.US, "%.2fx", cfg.modelScaleMultiplier)}",
                         style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Slider(
                         value = cfg.modelScaleMultiplier,
@@ -828,18 +977,30 @@ private fun FilamentStudioBottomDock(
                 }
             }
 
-            // Runtime MaterialBuilder Shader Switcher
+            // 2x4 Eye Expression Sprite Atlas Tester (PBR-Native Lit Alpha Cutout)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                ShaderVisualMode.entries.forEach { shader ->
+                Text(
+                    text = "Eyes:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FilterChip(
+                    selected = cfg.autoBlinkEnabled,
+                    onClick = onToggleAutoBlink,
+                    label = { Text("Blink", style = MaterialTheme.typography.labelSmall) },
+                )
+                PalEyeExpression.entries.forEach { expr ->
                     FilterChip(
-                        selected = state.shaderMode == shader,
-                        onClick = { onSelectShader(shader) },
-                        label = { Text(shader.label, style = MaterialTheme.typography.labelSmall) },
+                        selected = cfg.eyeExpression == expr,
+                        onClick = { onSelectEyeExpression(expr) },
+                        label = { Text(expr.label, style = MaterialTheme.typography.labelSmall) },
                     )
                 }
             }
@@ -915,6 +1076,7 @@ private fun SceneViewBottomDock(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1006,40 +1168,50 @@ private fun SceneViewBottomDock(
 }
 
 @Composable
-private fun StatMeter(
-    label: String,
-    value: Float,
-    color: Color,
+private fun VirtualMovePad(
     modifier: Modifier = Modifier,
+    onMoveChanged: (Float, Float) -> Unit,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = label,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "${value.toInt()}",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        LinearProgressIndicator(
-            progress = { (value / 100f).coerceIn(0f, 1f) },
-            color = color,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-            gapSize = 0.dp,
-            drawStopIndicator = {},
+    var knobX by remember { mutableFloatStateOf(0f) }
+    var knobY by remember { mutableFloatStateOf(0f) }
+    val maxRadiusPx = 68f
+
+    Box(
+        modifier = modifier
+            .size(106.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.28f))
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragEnd = {
+                        knobX = 0f
+                        knobY = 0f
+                        onMoveChanged(0f, 0f)
+                    },
+                    onDragCancel = {
+                        knobX = 0f
+                        knobY = 0f
+                        onMoveChanged(0f, 0f)
+                    },
+                ) { change, dragAmount ->
+                    change.consume()
+                    val nx = knobX + dragAmount.x
+                    val ny = knobY + dragAmount.y
+                    val dist = hypot(nx, ny).coerceAtLeast(1e-4f)
+                    val scale = if (dist > maxRadiusPx) maxRadiusPx / dist else 1f
+                    knobX = nx * scale
+                    knobY = ny * scale
+                    onMoveChanged(knobX / maxRadiusPx, -knobY / maxRadiusPx)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp)),
+                .offset { IntOffset(knobX.roundToInt(), knobY.roundToInt()) }
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.55f)),
         )
     }
 }

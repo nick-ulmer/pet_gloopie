@@ -14,18 +14,25 @@ import com.example.pet_gloopie.data.PetPreferencesRepository
 import com.example.pet_gloopie.game.PetGameEngine
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.AnimationClipInfo
+import com.example.pet_gloopie.model.AnimationSequencePreset
+import com.example.pet_gloopie.model.CameraNavMode
 import com.example.pet_gloopie.model.CapturedSnapshot
 import com.example.pet_gloopie.model.EnvironmentOption
 import com.example.pet_gloopie.model.ModelDiagnostics
 import com.example.pet_gloopie.model.PalAssetOption
+import com.example.pet_gloopie.model.PalEyeExpression
 import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PetInteraction
 import com.example.pet_gloopie.model.PetStats
 import com.example.pet_gloopie.model.PlaybackConfig
 import com.example.pet_gloopie.model.RecordedClip
+import com.example.pet_gloopie.model.RecordedFrameSample
+import com.example.pet_gloopie.model.RecordedTimeline
 import com.example.pet_gloopie.model.RendererPrototypeMode
 import com.example.pet_gloopie.model.ShaderVisualMode
 import com.example.pet_gloopie.model.TimeOfDayMode
+import com.example.pet_gloopie.model.WorldStation
+import com.example.pet_gloopie.render.WorldNavigationController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,6 +71,11 @@ data class GloopieUiState(
     val soundMuted: Boolean = false,
     val isRecording: Boolean = false,
     val recordingElapsedSec: Int = 0,
+    val isRenderingVideo: Boolean = false,
+    val videoRenderProgress: Float = 0f,
+    val cameraNavMode: CameraNavMode = CameraNavMode.ORBIT,
+    val cameraResetNonce: Int = 0,
+    val activeSequenceQueue: List<Pair<Int, Boolean>> = emptyList(),
     val statusToast: String? = null,
     val interactionLog: List<String> = emptyList(),
     val activeModalSheet: ActiveModalSheet? = null,
@@ -97,6 +109,9 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     private val captureManager = ViewportCaptureManager(application)
     private val soundManager = SoundAndHapticsManager(application, assetCatalog)
 
+    /** Shared camera + waypoint controller keeping 1P/3P/Gloopie world transforms across UI updates. */
+    val navController = WorldNavigationController()
+
     private val _uiState = MutableStateFlow(GloopieUiState())
     val uiState: StateFlow<GloopieUiState> = _uiState.asStateFlow()
 
@@ -108,6 +123,9 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     private var transientReactionJob: Job? = null
     private var reactionBannerJob: Job? = null
     private var statusToastJob: Job? = null
+    private var recordingTimerJob: Job? = null
+    private val recordedTimelineSamples = mutableListOf<RecordedFrameSample>()
+    private var isCapturingTimeline = false
 
     init {
         refreshCatalogsAndSnapshots()
@@ -143,6 +161,8 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        isCapturingTimeline = false
+        recordingTimerJob?.cancel()
         captureManager.cancelRecordingSilently()
         soundManager.release()
         super.onCleared()
@@ -152,10 +172,10 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val saved: PersistedAppState = preferencesRepo.appStateFlow.first()
             val now = System.currentTimeMillis()
-            val syncedStats = PetGameEngine.applyElapsedTime(saved.petStats, now)
+            val syncedStats = PetGameEngine.applyElapsedTime(saved.petStats, now).copy(isSleeping = false)
             preferencesRepo.savePetStats(syncedStats)
 
-            val initialAction = if (syncedStats.isSleeping) PetActionState.SLEEP else PetActionState.IDLE
+            val initialAction = PetActionState.IDLE
             _uiState.update { state ->
                 val validPalId = if (state.pals.any { it.id == saved.selectedPalId }) {
                     saved.selectedPalId
@@ -167,17 +187,30 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.environments.firstOrNull()?.id ?: "env_meadow"
                 }
+                val idleIdx = AnimationClipMapper.resolveClipIndexForState(
+                    clips = state.discoveredClips,
+                    targetState = PetActionState.IDLE,
+                    manualOverrides = saved.clipOverridesByPal[validPalId].orEmpty(),
+                ) ?: state.playbackConfig.selectedClipIndex
                 state.copy(
                     selectedPalId = validPalId,
                     selectedEnvironmentId = validEnvId,
                     prototypeMode = saved.prototypeMode,
-                    shaderMode = saved.shaderMode,
+                    shaderMode = ShaderVisualMode.PBR_NATIVE,
                     timeOfDayMode = saved.timeOfDayMode,
                     soundMuted = saved.soundMuted,
                     lightingProfile = PetGameEngine.resolveLighting(saved.timeOfDayMode),
                     petStats = syncedStats,
                     currentActionState = initialAction,
                     clipOverridesByPal = saved.clipOverridesByPal,
+                    playbackConfig = state.playbackConfig.copy(
+                        selectedClipIndex = idleIdx,
+                        eyeExpression = if (saved.prototypeMode == RendererPrototypeMode.PET_WORLD) {
+                            PalEyeExpression.AUTO
+                        } else {
+                            state.playbackConfig.eyeExpression
+                        },
+                    ),
                 )
             }
         }
@@ -210,10 +243,16 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     fun selectPal(palId: String) {
         if (_uiState.value.selectedPalId == palId) return
         transientReactionJob?.cancel()
+        navController.cancelPalWalk()
+        navController.palX = 0f
+        navController.palZ = 0f
+        navController.palYawDeg = 0f
         _uiState.update { state ->
             state.copy(
                 selectedPalId = palId,
+                currentActionState = PetActionState.IDLE,
                 activePropAssetPath = null,
+                activeSequenceQueue = emptyList(),
                 discoveredClips = emptyList(),
                 playbackConfig = state.playbackConfig.copy(
                     selectedClipIndex = 0,
@@ -232,16 +271,71 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectPrototypeMode(mode: RendererPrototypeMode) {
         if (_uiState.value.prototypeMode == mode) return
-        if (captureManager.isRecording()) {
-            viewModelScope.launch {
-                finalizeActiveRecording()
-                _uiState.update { it.copy(prototypeMode = mode) }
-                preferencesRepo.savePrototypeMode(mode)
+        val applySwitch: () -> Unit = {
+            _uiState.update { state ->
+                val resetEyes = if (mode == RendererPrototypeMode.PET_WORLD) {
+                    PalEyeExpression.AUTO
+                } else {
+                    state.playbackConfig.eyeExpression
+                }
+                state.copy(
+                    prototypeMode = mode,
+                    playbackConfig = state.playbackConfig.copy(eyeExpression = resetEyes),
+                )
             }
-        } else {
-            _uiState.update { it.copy(prototypeMode = mode) }
             viewModelScope.launch { preferencesRepo.savePrototypeMode(mode) }
         }
+        if (isCapturingTimeline || captureManager.isRecording()) {
+            viewModelScope.launch {
+                finalizeActiveRecording()
+                applySwitch()
+            }
+        } else {
+            applySwitch()
+        }
+    }
+
+    fun selectCameraNavMode(mode: CameraNavMode) {
+        if (_uiState.value.cameraNavMode == mode) return
+        if (mode != CameraNavMode.ORBIT && kotlin.math.hypot(navController.playerX - navController.palX, navController.playerZ - navController.palZ) < 1.2f) {
+            navController.resetVisitorPosition()
+        }
+        _uiState.update { it.copy(cameraNavMode = mode) }
+        showStatusToast(
+            when (mode) {
+                CameraNavMode.ORBIT -> "Orbit & Pan camera (drag/pinch)"
+                CameraNavMode.FIRST_PERSON -> "1P POV: Left pad to walk, drag to look, tap Gloopie/spots!"
+                CameraNavMode.THIRD_PERSON -> "3P Buddy: Walk around the island with your gray companion!"
+            }
+        )
+    }
+
+    fun resetCamera() {
+        _uiState.update { it.copy(cameraResetNonce = it.cameraResetNonce + 1) }
+    }
+
+    fun bringPalToCenter() {
+        handleEmptyGroundTap(0f, 0f)
+        showStatusToast("Calling ${uiState.value.activePal?.displayName ?: "Gloopie"} to plaza...")
+    }
+
+    fun toggleGrid() {
+        val next = !_uiState.value.playbackConfig.showGrid
+        _uiState.update { it.copy(playbackConfig = it.playbackConfig.copy(showGrid = next)) }
+    }
+
+    fun toggleAutoFlow() {
+        val next = !_uiState.value.playbackConfig.autoFlowToIdle
+        _uiState.update { it.copy(playbackConfig = it.playbackConfig.copy(autoFlowToIdle = next)) }
+    }
+
+    fun setEyeExpression(expression: PalEyeExpression) {
+        _uiState.update { it.copy(playbackConfig = it.playbackConfig.copy(eyeExpression = expression)) }
+    }
+
+    fun toggleAutoBlink() {
+        val next = !_uiState.value.playbackConfig.autoBlinkEnabled
+        _uiState.update { it.copy(playbackConfig = it.playbackConfig.copy(autoBlinkEnabled = next)) }
     }
 
     fun toggleMute() {
@@ -331,87 +425,281 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Triggers a virtual-pet care interaction in Pet World mode (or from tapping Gloopie in 3D).
+     * Walks Gloopie smoothly over to a tapped island landmark ([WorldStation]) and triggers
+     * its corresponding toy/prop interaction on arrival.
      */
-    fun triggerPetInteraction(interaction: PetInteraction) {
-        val now = System.currentTimeMillis()
-        val current = _uiState.value
-        val result = PetGameEngine.performInteraction(
-            currentStats = current.petStats,
-            interaction = interaction,
-            nowEpochMs = now,
-        )
-
-        val overrides = current.clipOverridesByPal[current.selectedPalId].orEmpty()
-        val resolvedClip = AnimationClipMapper.resolveClipIndexForState(
-            clips = current.discoveredClips,
-            targetState = result.triggeredAction,
+    fun handleWorldStationTap(station: WorldStation) {
+        transientReactionJob?.cancel()
+        val clips = _uiState.value.discoveredClips
+        val overrides = _uiState.value.clipOverridesByPal[_uiState.value.selectedPalId].orEmpty()
+        val walkIdx = AnimationClipMapper.resolveClipIndexForState(
+            clips = clips,
+            targetState = PetActionState.WALK,
             manualOverrides = overrides,
-        ) ?: current.playbackConfig.selectedClipIndex
+        ) ?: 0
 
-        val logEntry = "${interaction.label}: ${result.reactionBubble}"
-        soundManager.playInteraction(interaction, current.soundMuted)
-        if (result.leveledUp) {
-            viewModelScope.launch {
-                delay(320L)
-                soundManager.playLevelUp(_uiState.value.soundMuted)
-            }
-        }
-        _uiState.update { state ->
-            state.copy(
-                petStats = result.updatedStats,
-                currentActionState = result.triggeredAction,
-                activePropAssetPath = interaction.propAssetPath,
-                reactionBanner = result.reactionBubble,
-                interactionLog = (listOf(logEntry) + state.interactionLog).take(16),
-                playbackConfig = state.playbackConfig.copy(
-                    selectedClipIndex = resolvedClip,
+        _uiState.update { st ->
+            st.copy(
+                currentActionState = PetActionState.WALK,
+                activePropAssetPath = null,
+                activeSequenceQueue = emptyList(),
+                reactionBanner = "Heading to ${station.label}...",
+                playbackConfig = st.playbackConfig.copy(
+                    selectedClipIndex = walkIdx,
+                    loopEnabled = true,
                     isPlaying = true,
-                    loopEnabled = result.triggeredAction.shouldLoopInGame,
                     manualNormalizedTime = null,
                 ),
             )
         }
+        showReactionBanner("Heading to ${station.label}...")
+        navController.walkPalToPoint(station.worldX, station.worldZ) {
+            triggerPetInteraction(station.interaction, keepPosition = true)
+        }
+    }
 
-        viewModelScope.launch { preferencesRepo.savePetStats(result.updatedStats) }
-
-        showReactionBanner(result.reactionBubble)
-
-        // Schedule smooth return to idle (unless sleeping) after reaction duration finishes
+    /**
+     * Walks Gloopie calmly to a tapped spot on the island floor and stops cleanly in `Idle`
+     * (never wandering in endless circles).
+     */
+    fun handleEmptyGroundTap(hitX: Float, hitZ: Float) {
         transientReactionJob?.cancel()
-        if (!result.updatedStats.isSleeping) {
+        val clips = _uiState.value.discoveredClips
+        val overrides = _uiState.value.clipOverridesByPal[_uiState.value.selectedPalId].orEmpty()
+        val walkIdx = AnimationClipMapper.resolveClipIndexForState(
+            clips = clips,
+            targetState = PetActionState.WALK,
+            manualOverrides = overrides,
+        ) ?: 0
+
+        _uiState.update { st ->
+            st.copy(
+                currentActionState = PetActionState.WALK,
+                activePropAssetPath = null,
+                activeSequenceQueue = emptyList(),
+                playbackConfig = st.playbackConfig.copy(
+                    selectedClipIndex = walkIdx,
+                    loopEnabled = true,
+                    isPlaying = true,
+                    manualNormalizedTime = null,
+                ),
+            )
+        }
+        navController.walkPalToPoint(hitX, hitZ) {
+            transitionToIdleCleanly()
+        }
+    }
+
+    /**
+     * Triggers an interactive toy, prop, emote, or multi-stage skill in Pet World.
+     * Supports chained animation sequences (e.g. InkJet Start -> Loop -> End) that flow
+     * naturally back to Idle instead of freezing mid-action.
+     */
+    fun triggerPetInteraction(
+        interaction: PetInteraction,
+        keepPosition: Boolean = false,
+    ) {
+        transientReactionJob?.cancel()
+        if (!keepPosition) {
+            navController.cancelPalWalk()
+        }
+
+        val current = _uiState.value
+        val clips = current.discoveredClips
+        val overrides = current.clipOverridesByPal[current.selectedPalId].orEmpty()
+        val resolvedClip = when (interaction) {
+            PetInteraction.BONK -> clips.indexOfFirst { it.name.contains("_Hit", ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?: AnimationClipMapper.resolveClipIndexForState(clips, interaction.targetActionState, overrides)
+            PetInteraction.INKJET -> clips.indexOfFirst { it.name.contains("InkJet_Start", ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?: AnimationClipMapper.resolveClipIndexForState(clips, PetActionState.SPLASH, overrides)
+            PetInteraction.JUMP -> clips.indexOfFirst { it.name.contains("JumpStart", ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?: AnimationClipMapper.resolveClipIndexForState(clips, PetActionState.PLAY, overrides)
+            else -> AnimationClipMapper.resolveClipIndexForState(clips, interaction.targetActionState, overrides)
+        } ?: current.playbackConfig.selectedClipIndex
+
+        // Build seamless sequence queue for multi-stage animations or bonk recovery
+        val chainQueue: List<Pair<Int, Boolean>> = when (interaction) {
+            PetInteraction.INKJET -> buildChainSteps(clips, listOf("InkJet_Loop", "InkJet_End"))
+            PetInteraction.JUMP -> buildChainSteps(clips, listOf("JumpLoop", "JumpEnd"))
+            PetInteraction.BONK -> buildChainSteps(clips, listOf("GetUp_FrontDown"))
+            else -> emptyList()
+        }
+
+        val clipObj = clips.getOrNull(resolvedClip)
+        val banner = when (interaction) {
+            PetInteraction.PET -> "Happy squishes!"
+            PetInteraction.FEED -> "Nom nom! Pal Berry"
+            PetInteraction.CAKE -> "Delicious Cake Treat!"
+            PetInteraction.PLAY -> "Pal Sphere Bounce!"
+            PetInteraction.NAP -> if (current.currentActionState == PetActionState.SLEEP) "Woke up refreshed!" else "Cozy Cushion Nap..."
+            PetInteraction.BED -> "Cozy Straw Bed Rest..."
+            PetInteraction.WAVE -> "Gloopie waves hello!"
+            PetInteraction.SPLASH -> "Sparkling Water Splash!"
+            PetInteraction.INKJET -> "InkJet Burst Combo!"
+            PetInteraction.JUMP -> "Bouncy Hop & Land!"
+            PetInteraction.BONK -> "Boop! Back up again!"
+        }
+
+        val effectiveInteraction = if (interaction == PetInteraction.NAP && current.currentActionState == PetActionState.SLEEP) {
+            PetInteraction.WAVE
+        } else {
+            interaction
+        }
+
+        val cueKey = when (effectiveInteraction) {
+            PetInteraction.CAKE -> "cake"
+            PetInteraction.BED -> "bed"
+            PetInteraction.INKJET -> "inkjet"
+            PetInteraction.JUMP -> "jump"
+            PetInteraction.BONK -> "bonk"
+            PetInteraction.FEED -> "eat"
+            else -> effectiveInteraction.name.lowercase()
+        }
+        soundManager.playInteractionKey(cueKey, current.soundMuted, lightHaptic = effectiveInteraction == PetInteraction.WAVE)
+
+        val logEntry = "${effectiveInteraction.label}: $banner"
+        val isSleepingAction = effectiveInteraction.targetActionState == PetActionState.SLEEP
+        val loopClip = isSleepingAction || (chainQueue.isEmpty() && effectiveInteraction.targetActionState.shouldLoopInGame)
+        android.util.Log.d(
+            "GloopieAnimFlow",
+            "Interaction=${effectiveInteraction.name} clipIdx=$resolvedClip (${clipObj?.name}) loop=$loopClip chain=${chainQueue.map { it.first }}",
+        )
+
+        _uiState.update { state ->
+            state.copy(
+                currentActionState = effectiveInteraction.targetActionState,
+                activePropAssetPath = effectiveInteraction.propAssetPath,
+                activeSequenceQueue = chainQueue,
+                reactionBanner = banner,
+                interactionLog = (listOf(logEntry) + state.interactionLog).take(16),
+                playbackConfig = state.playbackConfig.copy(
+                    selectedClipIndex = resolvedClip,
+                    isPlaying = true,
+                    loopEnabled = loopClip,
+                    manualNormalizedTime = null,
+                ),
+            )
+        }
+        showReactionBanner(banner)
+
+        // Timed return to Idle for looping toy actions (eat/play prop showcase), while non-loop
+        // clips also flow automatically on completion via onClipPlaybackCompleted().
+        if (!isSleepingAction && chainQueue.isEmpty()) {
+            val holdMs = ((clipObj?.durationSeconds ?: 2.4f).coerceIn(2.0f, 3.8f) * 1000L).toLong()
             transientReactionJob = viewModelScope.launch {
-                delay((result.actionDurationSec * 1000L).toLong())
-                val latest = _uiState.value
-                val idleState = PetGameEngine.chooseIdleBehavior(latest.petStats)
-                val idleOverrides = latest.clipOverridesByPal[latest.selectedPalId].orEmpty()
-                val idleClip = AnimationClipMapper.resolveClipIndexForState(
-                    clips = latest.discoveredClips,
-                    targetState = idleState,
-                    manualOverrides = idleOverrides,
-                ) ?: 0
-                _uiState.update { st ->
-                    st.copy(
-                        currentActionState = idleState,
-                        activePropAssetPath = null,
-                        playbackConfig = st.playbackConfig.copy(
-                            selectedClipIndex = idleClip,
-                            loopEnabled = true,
-                            isPlaying = true,
-                            manualNormalizedTime = null,
-                        ),
-                    )
-                }
+                delay(holdMs)
+                transitionToIdleCleanly()
             }
+        }
+    }
+
+    private fun buildChainSteps(clips: List<AnimationClipInfo>, suffixes: List<String>): List<Pair<Int, Boolean>> {
+        return suffixes.mapNotNull { suffix ->
+            val idx = clips.indexOfFirst { it.name.contains(suffix, ignoreCase = true) }
+            if (idx >= 0) idx to false else null
+        }
+    }
+
+    /**
+     * Triggers a chained multi-stage animation sequence cleanly inside Filament Studio or World.
+     */
+    fun playAnimationSequence(preset: AnimationSequencePreset) {
+        transientReactionJob?.cancel()
+        navController.cancelPalWalk()
+        val clips = _uiState.value.discoveredClips
+        val indices = preset.clipSuffixChain.mapNotNull { suffix ->
+            val idx = clips.indexOfFirst { it.name.contains(suffix, ignoreCase = true) }
+            if (idx >= 0) idx to false else null
+        }
+        if (indices.isEmpty()) {
+            showStatusToast("No matching clips found for ${preset.label}")
+            return
+        }
+        val first = indices.first().first
+        val remaining = indices.drop(1)
+        _uiState.update { state ->
+            state.copy(
+                currentActionState = PetActionState.IDLE,
+                activePropAssetPath = null,
+                activeSequenceQueue = remaining,
+                playbackConfig = state.playbackConfig.copy(
+                    selectedClipIndex = first,
+                    loopEnabled = false,
+                    isPlaying = true,
+                    manualNormalizedTime = null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Called by Filament renderers the instant a non-looping clip reaches its final keyframe.
+     * Advances queued multi-part sequences or smoothly crossfades back to `Idle` so Gloopie
+     * never freezes mid-pose!
+     */
+    fun onClipPlaybackCompleted() {
+        val current = _uiState.value
+        val queue = current.activeSequenceQueue
+        android.util.Log.d(
+            "GloopieAnimFlow",
+            "onClipPlaybackCompleted idx=${current.playbackConfig.selectedClipIndex} queue=${queue.map { it.first }} autoFlow=${current.playbackConfig.autoFlowToIdle}",
+        )
+        if (queue.isNotEmpty()) {
+            val (nextIdx, nextLoop) = queue.first()
+            _uiState.update { state ->
+                state.copy(
+                    activeSequenceQueue = queue.drop(1),
+                    playbackConfig = state.playbackConfig.copy(
+                        selectedClipIndex = nextIdx,
+                        loopEnabled = nextLoop,
+                        isPlaying = true,
+                        manualNormalizedTime = null,
+                    ),
+                )
+            }
+            return
+        }
+
+        if (current.playbackConfig.autoFlowToIdle) {
+            transitionToIdleCleanly()
+        }
+    }
+
+    private fun transitionToIdleCleanly() {
+        val latest = _uiState.value
+        val idleOverrides = latest.clipOverridesByPal[latest.selectedPalId].orEmpty()
+        val idleClip = AnimationClipMapper.resolveClipIndexForState(
+            clips = latest.discoveredClips,
+            targetState = PetActionState.IDLE,
+            manualOverrides = idleOverrides,
+        ) ?: 0
+        _uiState.update { st ->
+            st.copy(
+                currentActionState = PetActionState.IDLE,
+                activePropAssetPath = null,
+                activeSequenceQueue = emptyList(),
+                playbackConfig = st.playbackConfig.copy(
+                    selectedClipIndex = idleClip,
+                    loopEnabled = true,
+                    isPlaying = true,
+                    manualNormalizedTime = null,
+                ),
+            )
         }
     }
 
     fun selectAnimationClip(index: Int, overrideLoopDefault: Boolean? = null) {
         transientReactionJob?.cancel()
+        navController.cancelPalWalk()
         val clip = _uiState.value.discoveredClips.getOrNull(index) ?: return
         _uiState.update { state ->
             state.copy(
+                currentActionState = PetActionState.IDLE,
                 activePropAssetPath = null,
+                activeSequenceQueue = emptyList(),
                 playbackConfig = state.playbackConfig.copy(
                     selectedClipIndex = index,
                     loopEnabled = overrideLoopDefault ?: clip.loopByDefault,
@@ -594,20 +882,52 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onRecordFrameSample(sample: RecordedFrameSample) {
+        if (!isCapturingTimeline) return
+        synchronized(recordedTimelineSamples) {
+            if (recordedTimelineSamples.size < 3600) {
+                recordedTimelineSamples.add(sample)
+            }
+        }
+    }
+
     fun toggleVideoRecording() {
-        if (captureManager.isRecording()) {
+        val state = _uiState.value
+        if (state.isRenderingVideo) {
+            showStatusToast("Still finishing offline HD render...")
+            return
+        }
+        if (isCapturingTimeline || captureManager.isRecording()) {
             viewModelScope.launch { finalizeActiveRecording() }
             return
         }
+
+        soundManager.playCaptureCue(state.soundMuted)
+        if (state.prototypeMode == RendererPrototypeMode.PET_WORLD) {
+            // Pass 1 (Zero GPU overhead): record lightweight 60Hz scene telemetry, render on Stop!
+            synchronized(recordedTimelineSamples) { recordedTimelineSamples.clear() }
+            isCapturingTimeline = true
+            recordingTimerJob?.cancel()
+            recordingTimerJob = viewModelScope.launch {
+                var sec = 0
+                while (isCapturingTimeline) {
+                    delay(1_000L)
+                    if (!isCapturingTimeline) break
+                    sec += 1
+                    _uiState.update { it.copy(recordingElapsedSec = sec) }
+                }
+            }
+            _uiState.update { it.copy(isRecording = true, recordingElapsedSec = 0) }
+            showStatusToast("Capturing full-speed telemetry (renders 30 FPS HD on Stop!)")
+            return
+        }
+
         val surface = activeSurfaceView
         if (surface == null) {
             showStatusToast("3D surface not attached yet")
             return
         }
-        val state = _uiState.value
         val palName = state.activePal?.displayName ?: "Gloopie"
-        soundManager.playCaptureCue(state.soundMuted)
-
         captureManager.startSurfaceRecording(
             surfaceView = surface,
             palName = palName,
@@ -629,6 +949,60 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun finalizeActiveRecording() {
+        recordingTimerJob?.cancel()
+        if (isCapturingTimeline) {
+            isCapturingTimeline = false
+            val samples = synchronized(recordedTimelineSamples) { recordedTimelineSamples.toList() }
+            val state = _uiState.value
+            val pal = state.activePal
+            val duration = samples.lastOrNull()?.timeSec ?: state.recordingElapsedSec.toFloat()
+
+            soundManager.playCaptureCue(state.soundMuted)
+            if (pal == null || samples.size < 4) {
+                _uiState.update { it.copy(isRecording = false, recordingElapsedSec = 0) }
+                showStatusToast("Recording too short")
+                return
+            }
+
+            _uiState.update {
+                it.copy(
+                    isRecording = false,
+                    recordingElapsedSec = 0,
+                    isRenderingVideo = true,
+                    videoRenderProgress = 0f,
+                )
+            }
+            val timeline = RecordedTimeline(
+                pal = pal,
+                environment = state.activeEnvironment,
+                timeOfDayMode = state.timeOfDayMode,
+                durationSec = duration.coerceAtLeast(0.5f),
+                samples = samples,
+            )
+            val result = captureManager.renderOfflineTimelineToMp4(
+                assetCatalog = assetCatalog,
+                timeline = timeline,
+                prototypeMode = state.prototypeMode,
+                onProgress = { prog ->
+                    _uiState.update { it.copy(videoRenderProgress = prog) }
+                },
+            )
+            result.onSuccess { clip ->
+                _uiState.update { st ->
+                    st.copy(
+                        isRenderingVideo = false,
+                        videoRenderProgress = 0f,
+                        recordedClips = listOf(clip) + st.recordedClips,
+                    )
+                }
+                showStatusToast("Saved 30 FPS HD Video (${clip.durationSec}s): ${clip.fileName}")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isRenderingVideo = false, videoRenderProgress = 0f) }
+                showStatusToast("Offline render failed: ${err.message}")
+            }
+            return
+        }
+
         val result = withContext(Dispatchers.IO) {
             captureManager.stopSurfaceRecording(exportToGallery = true)
         }

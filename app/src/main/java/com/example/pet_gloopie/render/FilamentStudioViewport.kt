@@ -1,6 +1,7 @@
 package com.example.pet_gloopie.render
 
 import android.annotation.SuppressLint
+import android.graphics.BitmapFactory
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.Looper
@@ -25,10 +26,16 @@ import com.example.pet_gloopie.assets.AssetCatalog
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.ModelDiagnostics
 import com.example.pet_gloopie.model.PalAssetOption
+import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PlaybackConfig
 import com.example.pet_gloopie.model.ShaderVisualMode
 import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
 import com.google.android.filament.android.UiHelper
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Float3
 import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
@@ -63,6 +70,7 @@ fun FilamentStudioViewport(
     onModelLoaded: (ModelDiagnostics, List<String>, List<Float>) -> Unit,
     onModelLoadError: (String, String) -> Unit,
     onTapPal: () -> Unit,
+    onNonLoopClipFinished: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -72,6 +80,7 @@ fun FilamentStudioViewport(
     val latestOnTapPal by rememberUpdatedState(onTapPal)
     val latestOnModelLoaded by rememberUpdatedState(onModelLoaded)
     val latestOnModelError by rememberUpdatedState(onModelLoadError)
+    val latestOnClipFinished by rememberUpdatedState(onNonLoopClipFinished)
 
     val holderState = remember { mutableStateOf<StudioViewerHolder?>(null) }
 
@@ -135,6 +144,9 @@ fun FilamentStudioViewport(
 
         val lightRig = FilamentLightingHelper.SceneRig(engine, modelViewer.scene)
         val shaderLib = FilamentShaderLibrary(engine)
+        val extraMatProvider = UbershaderProvider(engine)
+        val extraLoader = AssetLoader(engine, extraMatProvider, EntityManager.get())
+        val extraResources = ResourceLoader(engine)
 
         val holder = StudioViewerHolder(
             surfaceView = surfaceView,
@@ -142,6 +154,9 @@ fun FilamentStudioViewport(
             modelViewer = modelViewer,
             lightRig = lightRig,
             shaderLib = shaderLib,
+            extraMatProvider = extraMatProvider,
+            extraLoader = extraLoader,
+            extraResources = extraResources,
         )
         holderRef = holder
         holderState.value = holder
@@ -192,7 +207,11 @@ fun FilamentStudioViewport(
                 }
                 lastFrameNanos = frameTimeNanos
 
-                holder.tickAnimationAndTransform(latestPlayback, dtSec)
+                holder.tickAnimationAndTransform(
+                    cfg = latestPlayback,
+                    dtSec = dtSec,
+                    onNonLoopFinished = { latestOnClipFinished() },
+                )
                 modelViewer.render(frameTimeNanos)
             }
         }
@@ -230,6 +249,22 @@ fun FilamentStudioViewport(
         holder.lightRig.applyProfile(lightingProfile)
     }
 
+    // Toggle subtle floor reference grid in Studio
+    LaunchedEffect(holderState.value, playbackConfig.showGrid) {
+        val holder = holderState.value ?: return@LaunchedEffect
+        if (holder.isDestroyed) return@LaunchedEffect
+        if (playbackConfig.showGrid) {
+            runCatching {
+                val buf = assetCatalog.readAssetBytes("placeholders/prop_grid_reference.glb")
+                if (!holder.isDestroyed) {
+                    holder.setGridBuffer(buf)
+                }
+            }
+        } else {
+            holder.clearGrid()
+        }
+    }
+
     // Load Pal .glb whenever selected Pal changes
     LaunchedEffect(holderState.value, pal?.id, pal?.localFilePath, pal?.assetPath) {
         val holder = holderState.value ?: return@LaunchedEffect
@@ -240,22 +275,39 @@ fun FilamentStudioViewport(
             val buffer = assetCatalog.readPalGlbBytes(targetPal)
             if (holder.isDestroyed) return@LaunchedEffect
 
+            holder.shaderLib.restoreOriginalMaterials(holder.modelViewer.asset)
             holder.shaderLib.clearCapturedMaterials()
             holder.modelViewer.destroyModel()
             holder.modelViewer.loadModelGlb(buffer)
-            holder.modelViewer.transformToUnitCube(Float3(0f, 0.20f, 0f))
+            holder.modelViewer.transformToUnitCube(Float3(0f, 0.28f, 0f))
             holder.captureBaseTransform()
-            holder.resetAnimationClock()
-
             val loaded = holder.modelViewer.asset
                 ?: error("Filament failed to parse .glb asset.")
+            val idleIdx = (0 until loaded.instance.animator.animationCount).firstOrNull {
+                loaded.instance.animator.getAnimationName(it).contains("idle", ignoreCase = true)
+            } ?: 0
+            holder.resetAnimationClock(idleIdx)
             holder.shaderLib.captureOriginalMaterials(loaded)
-            holder.shaderLib.applyShaderMode(
-                asset = loaded,
-                mode = shaderMode,
-                sunDirection = lightingProfile.sunDirection,
-                accentColorRgb = hexToRgbArray(targetPal.accentHex),
-            )
+            val eyePath = assetCatalog.resolveEyeAtlasPath(targetPal.id)
+            val eyeBmp = if (eyePath != null) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inPremultiplied = false }
+                    context.assets.open(eyePath).use { BitmapFactory.decodeStream(it, null, opts) }
+                }.getOrNull()
+            } else {
+                null
+            }
+            holder.shaderLib.installEyeAtlasMaterial(loaded, eyeBmp)
+            eyeBmp?.recycle()
+
+            if (shaderMode != ShaderVisualMode.PBR_NATIVE) {
+                holder.shaderLib.applyShaderMode(
+                    asset = loaded,
+                    mode = shaderMode,
+                    sunDirection = lightingProfile.sunDirection,
+                    accentColorRgb = hexToRgbArray(targetPal.accentHex),
+                )
+            }
 
             val anim = loaded.instance.animator
             val names = (0 until anim.animationCount).map { idx ->
@@ -272,6 +324,7 @@ fun FilamentStudioViewport(
             )
             latestOnModelLoaded(diag, names, durations)
         }.onFailure { err ->
+            android.util.Log.e("GloopieAnimFlow", "Studio loadPal FAILED for ${targetPal.id}", err)
             if (!holder.isDestroyed) {
                 latestOnModelError(targetPal.displayName, err.message ?: "Unknown load error")
             }
@@ -284,6 +337,7 @@ fun FilamentStudioViewport(
         if (holder.isDestroyed) return@LaunchedEffect
         val asset = holder.modelViewer.asset ?: return@LaunchedEffect
         val targetPal = pal ?: return@LaunchedEffect
+        if (shaderMode == ShaderVisualMode.PBR_NATIVE) return@LaunchedEffect
         holder.shaderLib.applyShaderMode(
             asset = asset,
             mode = shaderMode,
@@ -307,10 +361,14 @@ private class StudioViewerHolder(
     val modelViewer: ModelViewer,
     val lightRig: FilamentLightingHelper.SceneRig,
     val shaderLib: FilamentShaderLibrary,
+    val extraMatProvider: UbershaderProvider,
+    val extraLoader: AssetLoader,
+    val extraResources: ResourceLoader,
 ) {
     var isDestroyed: Boolean = false
         private set
 
+    private var gridAsset: FilamentAsset? = null
     private var baseTransform = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private var currentClipIndex = 0
     private var currentClipTimeSec = 0f
@@ -318,10 +376,45 @@ private class StudioViewerHolder(
     private var previousClipTimeSec = 0f
     private var crossFadeElapsedSec = 0f
     private var turntableAngleDeg = 0f
+    private var studioClockSec = 0f
+    private var finishedNotifiedForCurrentPlay = false
+
+    fun setGridBuffer(buffer: java.nio.Buffer) {
+        if (isDestroyed) return
+        clearGrid()
+        val asset = extraLoader.createAsset(buffer) ?: return
+        extraResources.loadResources(asset)
+        asset.releaseSourceData()
+        modelViewer.scene.addEntities(asset.entities)
+        val tm = engine.transformManager
+        val rootInst = tm.getInstance(asset.root)
+        if (rootInst != 0) {
+            val m = FloatArray(16)
+            Matrix.setIdentityM(m, 0)
+            Matrix.translateM(m, 0, 0f, -0.36f, 0f)
+            Matrix.scaleM(m, 0, 0.45f, 0.45f, 0.45f)
+            tm.setTransform(rootInst, m)
+        }
+        gridAsset = asset
+    }
+
+    fun clearGrid() {
+        gridAsset?.let { asset ->
+            modelViewer.scene.removeEntities(asset.entities)
+            extraLoader.destroyAsset(asset)
+            gridAsset = null
+        }
+    }
 
     fun cleanupOwnedResources(destroyModelViewerToo: Boolean) {
         if (isDestroyed) return
         isDestroyed = true
+        runCatching { clearGrid() }
+        runCatching { extraResources.destroy() }
+        runCatching { extraLoader.destroy() }
+        runCatching { extraMatProvider.destroyMaterials() }
+        runCatching { extraMatProvider.destroy() }
+        runCatching { shaderLib.restoreOriginalMaterials(modelViewer.asset) }
         runCatching { modelViewer.destroyModel() }
         runCatching { shaderLib.destroy() }
         runCatching { lightRig.destroy() }
@@ -340,16 +433,28 @@ private class StudioViewerHolder(
         }
     }
 
-    fun resetAnimationClock() {
-        currentClipIndex = 0
+    fun resetAnimationClock(initialIndex: Int = 0) {
+        currentClipIndex = initialIndex
         currentClipTimeSec = 0f
+        modelViewer.asset?.instance?.animator?.let { anim ->
+            if (initialIndex in 0 until anim.animationCount) {
+                anim.applyAnimation(initialIndex, 0f)
+                anim.updateBoneMatrices()
+            }
+        }
         previousClipIndex = -1
         previousClipTimeSec = 0f
         crossFadeElapsedSec = 0f
+        finishedNotifiedForCurrentPlay = false
     }
 
-    fun tickAnimationAndTransform(cfg: PlaybackConfig, dtSec: Float) {
+    fun tickAnimationAndTransform(
+        cfg: PlaybackConfig,
+        dtSec: Float,
+        onNonLoopFinished: () -> Unit,
+    ) {
         if (isDestroyed) return
+        studioClockSec += dtSec
         val asset = modelViewer.asset ?: return
         val animator = asset.instance.animator
 
@@ -372,6 +477,14 @@ private class StudioViewerHolder(
             tm.setTransform(rootInst, combined)
         }
 
+        val (uOff, vOff) = FilamentLightingHelper.resolveEyeExpressionOffset(
+            actionState = PetActionState.IDLE,
+            overrideExpression = cfg.eyeExpression,
+            autoBlinkEnabled = cfg.autoBlinkEnabled,
+            clockSec = studioClockSec,
+        )
+        shaderLib.updateEyeAtlasOffset(uOff, vOff)
+
         // 2. Drive Animator with smooth crossfade blending
         val count = animator.animationCount
         if (count <= 0) return
@@ -383,18 +496,25 @@ private class StudioViewerHolder(
             currentClipIndex = safeIndex
             currentClipTimeSec = 0f
             crossFadeElapsedSec = 0f
+            finishedNotifiedForCurrentPlay = false
         }
 
         val duration = animator.getAnimationDuration(currentClipIndex).coerceAtLeast(0.05f)
         val scrub = cfg.manualNormalizedTime
         if (scrub != null) {
             currentClipTimeSec = scrub * duration
+            finishedNotifiedForCurrentPlay = false
         } else if (cfg.isPlaying) {
             currentClipTimeSec += dtSec * cfg.playbackSpeed
             if (cfg.loopEnabled) {
                 currentClipTimeSec %= duration
-            } else if (currentClipTimeSec > duration) {
+                finishedNotifiedForCurrentPlay = false
+            } else if (currentClipTimeSec >= duration) {
                 currentClipTimeSec = duration
+                if (!finishedNotifiedForCurrentPlay) {
+                    finishedNotifiedForCurrentPlay = true
+                    onNonLoopFinished()
+                }
             }
         }
 

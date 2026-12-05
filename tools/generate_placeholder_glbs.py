@@ -175,6 +175,27 @@ class MeshBuilder:
                 self.add_tri(a, d, b)
                 self.add_tri(d, c, b)
 
+    def add_flat_strip(
+        self,
+        p0: Tuple[float, float, float],
+        p1: Tuple[float, float, float],
+        half_width: float,
+        color: Tuple[float, float, float, float],
+    ) -> None:
+        """Adds an upward-facing thin quad ribbon on the XZ plane from p0 to p1."""
+        dx = p1[0] - p0[0]
+        dz = p1[2] - p0[2]
+        length = max(1e-6, math.hypot(dx, dz))
+        px = -dz / length * half_width
+        pz = dx / length * half_width
+        y0, y1 = p0[1], p1[1]
+        v0 = self.add_vertex((p0[0] - px, y0, p0[2] - pz), (0.0, 1.0, 0.0), color)
+        v1 = self.add_vertex((p0[0] + px, y0, p0[2] + pz), (0.0, 1.0, 0.0), color)
+        v2 = self.add_vertex((p1[0] + px, y1, p1[2] + pz), (0.0, 1.0, 0.0), color)
+        v3 = self.add_vertex((p1[0] - px, y1, p1[2] - pz), (0.0, 1.0, 0.0), color)
+        self.add_tri(v0, v1, v2)
+        self.add_tri(v0, v2, v3)
+
     def add_cylinder_or_cone(
         self,
         p0: Tuple[float, float, float],
@@ -960,47 +981,77 @@ def build_gloopie_model(out_path: Path, is_primo: bool) -> None:
     write_glb(out_path, gltf_json, bytes(buf.data))
 
 
+def add_horizon_ring(mesh: MeshBuilder, water_col: Tuple[float, float, float, float], hill_a: Tuple[float, float, float, float], hill_b: Tuple[float, float, float, float]) -> None:
+    """Adds a lightweight low-poly ocean horizon & distant outer islets (16-38m) for exploration."""
+    # Wide low-poly outer sea / valley disc sitting gently below island shore at y = -0.22
+    mesh.add_cylinder_or_cone((0.0, -0.35, 0.0), (0.0, -0.22, 0.0), 42.0, 42.0, water_col, water_col, sectors=28, rings=1)
+    # Distant outer stylized boundary mounds around the perimeter
+    islets = [
+        (-16.0, -13.0, 5.2, 2.4, 4.4),
+        (17.5, -14.5, 6.0, 2.9, 4.8),
+        (21.0, 6.5, 4.5, 1.8, 4.0),
+        (-19.5, 8.5, 5.4, 2.2, 4.6),
+        (2.5, -23.0, 7.2, 3.3, 5.2),
+        (-3.5, 22.0, 5.8, 2.0, 4.2),
+    ]
+    for idx, (ix, iz, rx, ry, rz) in enumerate(islets):
+        col = hill_a if idx % 2 == 0 else hill_b
+        mesh.add_ellipsoid((ix, -0.25, iz), (rx, ry, rz), col, water_col, rings=6, sectors=10)
+
+
+def add_interactive_zone_markers(mesh: MeshBuilder, mat_col: Tuple[float, float, float, float], stump_col: Tuple[float, float, float, float], ring_col: Tuple[float, float, float, float], pool_col: Tuple[float, float, float, float]) -> None:
+    """Places low-poly visual station landmarks aligned cleanly with WorldStation coordinates."""
+    # 1. Cozy Nap Mat (-2.3, -1.6)
+    mesh.add_cylinder_or_cone((-2.3, 0.0, -1.6), (-2.3, 0.025, -1.6), 0.92, 0.88, mat_col, mat_col, sectors=16, rings=1)
+    # 2. Picnic Snack Stump (+2.2, -1.4)
+    mesh.add_cylinder_or_cone((2.2, 0.0, -1.4), (2.2, 0.04, -1.4), 0.72, 0.68, stump_col, ring_col, sectors=14, rings=1)
+    # 3. Splash Tidepool (+2.0, +1.8)
+    mesh.add_cylinder_or_cone((2.0, 0.0, 1.8), (2.0, 0.02, 1.8), 1.05, 0.98, ring_col, pool_col, sectors=18, rings=1)
+    # 4. Play Pebble Ring (-1.9, +1.6)
+    mesh.add_cylinder_or_cone((-1.9, 0.0, 1.6), (-1.9, 0.022, 1.6), 0.84, 0.80, ring_col, ring_col, sectors=16, rings=1)
+
+
 def build_meadow_environment(out_path: Path) -> None:
-    """Build stylized floating meadow diorama grounded with center pad at y = 0.0."""
+    """Build explorable low-poly meadow island grounded at y = 0.0 with outer horizon boundary."""
     mesh = MeshBuilder(skinned=False)
 
     grass_top = hex_rgba("#67C95B")
     grass_edge = hex_rgba("#4CA648")
     earth_col = hex_rgba("#7C583E")
     water_col = hex_rgba("#4FC3F7")
+    sea_col = hex_rgba("#38A5DB")
     trunk_col = hex_rgba("#7B5237")
     leaf_a = hex_rgba("#47B84F")
     leaf_b = hex_rgba("#7AE065")
     rock_col = hex_rgba("#909AA6")
     flower_pink = hex_rgba("#FF82B8")
     flower_gold = hex_rgba("#FFE066")
+    mat_lavender = hex_rgba("#9C8EFF")
 
-    # Main walkable grassy stage disc (top surface exactly y = 0.0)
-    mesh.add_cylinder_or_cone((0.0, -0.18, 0.0), (0.0, 0.0, 0.0), 3.35, 3.25, grass_edge, grass_top, sectors=32, rings=2)
-    # Tapered earthy island underside
-    mesh.add_cylinder_or_cone((0.0, -0.75, 0.0), (0.0, -0.18, 0.0), 2.15, 3.30, earth_col, earth_col, sectors=24, rings=2)
+    add_horizon_ring(mesh, sea_col, leaf_a, grass_edge)
 
-    # Small recessed sparkling pond back-right
-    mesh.add_cylinder_or_cone((1.35, 0.005, -0.95), (1.35, 0.018, -0.95), 0.72, 0.68, water_col, water_col, sectors=20, rings=1)
+    # Large walkable grassy meadow island (radius ~8.6m, top surface at y = 0.0)
+    mesh.add_cylinder_or_cone((0.0, -0.30, 0.0), (0.0, 0.0, 0.0), 8.6, 8.3, grass_edge, grass_top, sectors=36, rings=2)
+    mesh.add_cylinder_or_cone((0.0, -1.25, 0.0), (0.0, -0.30, 0.0), 6.2, 8.5, earth_col, earth_col, sectors=28, rings=2)
 
-    # Stylized rounded trees placed along back arc (so front camera view stays open)
-    tree_spots = [(-1.85, -1.45, 1.0), (-0.75, -2.15, 1.18), (2.05, -1.55, 0.92), (-2.35, -0.15, 0.84)]
+    add_interactive_zone_markers(mesh, mat_lavender, trunk_col, flower_gold, water_col)
+
+    # Stylized rounded trees placed near island perimeter (leaves clear central roaming path)
+    tree_spots = [(-5.4, -4.6, 1.25), (-1.4, -6.2, 1.4), (5.2, -4.8, 1.15), (-6.2, 1.2, 1.05), (5.6, 3.8, 1.10)]
     for tx, tz, sc in tree_spots:
-        mesh.add_cylinder_or_cone((tx, 0.0, tz), (tx, 0.85 * sc, tz), 0.14 * sc, 0.09 * sc, trunk_col, trunk_col, sectors=10, rings=2)
-        mesh.add_ellipsoid((tx, 1.15 * sc, tz), (0.54 * sc, 0.46 * sc, 0.54 * sc), leaf_b, leaf_a, rings=10, sectors=14)
-        mesh.add_ellipsoid((tx + 0.22 * sc, 0.98 * sc, tz + 0.15 * sc), (0.36 * sc, 0.32 * sc, 0.36 * sc), leaf_a, leaf_a, rings=8, sectors=12)
+        mesh.add_cylinder_or_cone((tx, 0.0, tz), (tx, 1.05 * sc, tz), 0.17 * sc, 0.11 * sc, trunk_col, trunk_col, sectors=8, rings=2)
+        mesh.add_ellipsoid((tx, 1.45 * sc, tz), (0.68 * sc, 0.56 * sc, 0.68 * sc), leaf_b, leaf_a, rings=8, sectors=12)
 
-    # Smooth boulders & stepping stones
-    rocks = [(-1.45, 0.12, 0.95, 0.34, 0.20, 0.28), (1.85, 0.10, 0.55, 0.28, 0.16, 0.24), (0.55, 0.08, -1.85, 0.42, 0.24, 0.34)]
+    # Perimeter boulders & scattered wildflowers
+    rocks = [(-4.2, 0.18, 4.1, 0.52, 0.30, 0.42), (4.8, 0.16, -0.8, 0.46, 0.28, 0.40), (1.2, 0.18, -5.2, 0.58, 0.34, 0.48)]
     for rx, ry, rz, sx, sy, sz in rocks:
-        mesh.add_ellipsoid((rx, ry, rz), (sx, sy, sz), rock_col, earth_col, rings=8, sectors=12)
+        mesh.add_ellipsoid((rx, ry, rz), (sx, sy, sz), rock_col, earth_col, rings=7, sectors=10)
 
-    # Pastel wildflowers scattered around outer ring
-    flowers = [(-0.95, 0.65), (-1.25, -0.55), (0.95, 0.72), (1.55, -0.10), (0.20, -1.35), (-0.35, 1.25)]
+    flowers = [(-3.4, 2.2), (-3.9, -2.5), (3.5, 2.8), (4.1, -2.2), (0.4, -3.9), (-0.8, 4.2)]
     for idx, (fx, fz) in enumerate(flowers):
-        mesh.add_cylinder_or_cone((fx, 0.0, fz), (fx, 0.12, fz), 0.015, 0.012, grass_edge, grass_top, sectors=6, rings=1)
+        mesh.add_cylinder_or_cone((fx, 0.0, fz), (fx, 0.15, fz), 0.02, 0.015, grass_edge, grass_top, sectors=6, rings=1)
         fcol = flower_pink if idx % 2 == 0 else flower_gold
-        mesh.add_ellipsoid((fx, 0.135, fz), (0.065, 0.032, 0.065), fcol, fcol, rings=6, sectors=10)
+        mesh.add_ellipsoid((fx, 0.165, fz), (0.08, 0.04, 0.08), fcol, fcol, rings=5, sectors=8)
 
     buf = BinaryBufferWriter()
     prim = pack_mesh_to_primitive(mesh, buf, material_idx=0)
@@ -1024,51 +1075,55 @@ def build_meadow_environment(out_path: Path) -> None:
 
 
 def build_beach_environment(out_path: Path) -> None:
-    """Build stylized tropical beach cove diorama with center sand pad at y = 0.0."""
+    """Build explorable tropical beach island with center sand pad at y = 0.0 and outer ocean horizon."""
     mesh = MeshBuilder(skinned=False)
 
     sand_light = hex_rgba("#F7DF9C")
     sand_wet = hex_rgba("#D9B873")
     water_col = hex_rgba("#2AD4E8")
+    sea_deep = hex_rgba("#1689C8")
     foam_col = hex_rgba("#D6FBFF")
     trunk_col = hex_rgba("#8D6644")
     palm_col = hex_rgba("#52C759")
     rock_col = hex_rgba("#8E8782")
     star_col = hex_rgba("#FF6F61")
 
-    # Outer shallow turquoise lagoon disc
-    mesh.add_cylinder_or_cone((0.0, -0.22, 0.0), (0.0, -0.06, 0.0), 3.45, 3.45, water_col, foam_col, sectors=32, rings=1)
-    # Golden sand island center stage (flat top at y = 0.0)
-    mesh.add_cylinder_or_cone((-0.25, -0.14, 0.15), (-0.25, 0.0, 0.15), 2.55, 2.35, sand_wet, sand_light, sectors=28, rings=2)
+    add_horizon_ring(mesh, sea_deep, sand_wet, rock_col)
 
-    # Curved coconut palm trees
-    palms = [(-1.65, -1.15, 1.0, 0.28), (1.35, -1.45, 0.88, -0.24)]
+    # Outer shallow turquoise lagoon reef ring
+    mesh.add_cylinder_or_cone((0.0, -0.24, 0.0), (0.0, -0.07, 0.0), 9.5, 9.5, water_col, foam_col, sectors=36, rings=1)
+    # Wide walkable golden sand island (flat top at y = 0.0)
+    mesh.add_cylinder_or_cone((0.0, -0.16, 0.0), (0.0, 0.0, 0.0), 7.8, 7.5, sand_wet, sand_light, sectors=32, rings=2)
+
+    add_interactive_zone_markers(mesh, hex_rgba("#B39DDB"), trunk_col, sand_wet, water_col)
+
+    # Curved coconut palm trees on island perimeter
+    palms = [(-4.8, -3.9, 1.25, 0.35), (4.6, -4.4, 1.15, -0.32), (-5.2, 3.6, 1.10, 0.28)]
     for px, pz, sc, lean in palms:
         pts = [
             (px, 0.0, pz),
-            (px + lean * 0.25, 0.45 * sc, pz + 0.08),
-            (px + lean * 0.60, 0.92 * sc, pz + 0.18),
-            (px + lean * 0.85, 1.32 * sc, pz + 0.25),
+            (px + lean * 0.30, 0.55 * sc, pz + 0.10),
+            (px + lean * 0.70, 1.15 * sc, pz + 0.22),
+            (px + lean * 1.00, 1.62 * sc, pz + 0.30),
         ]
-        mesh.add_curved_tube(pts, [0.13 * sc, 0.11 * sc, 0.09 * sc, 0.065 * sc], [trunk_col] * 4, [0], sectors=8)
+        mesh.add_curved_tube(pts, [0.15 * sc, 0.13 * sc, 0.10 * sc, 0.07 * sc], [trunk_col] * 4, [0], sectors=7)
         top_x, top_y, top_z = pts[-1]
         for k in range(5):
             ang = math.radians(k * 72 + 15)
             mesh.add_ellipsoid(
-                (top_x + math.cos(ang) * 0.38 * sc, top_y - 0.04 * sc, top_z + math.sin(ang) * 0.38 * sc),
-                (0.42 * sc, 0.055 * sc, 0.14 * sc),
+                (top_x + math.cos(ang) * 0.48 * sc, top_y - 0.05 * sc, top_z + math.sin(ang) * 0.48 * sc),
+                (0.50 * sc, 0.06 * sc, 0.16 * sc),
                 palm_col,
                 palm_col,
-                rings=6,
-                sectors=10,
+                rings=5,
+                sectors=8,
                 rot_y=-ang,
                 rot_z=-0.28,
             )
 
-    # Coastal boulders & cute coral starfish
-    mesh.add_ellipsoid((-1.55, 0.12, 0.85), (0.38, 0.22, 0.32), rock_col, rock_col, rings=8, sectors=12)
-    mesh.add_ellipsoid((1.25, 0.08, 0.72), (0.28, 0.16, 0.24), rock_col, rock_col, rings=8, sectors=12)
-    mesh.add_ellipsoid((0.65, 0.02, 1.15), (0.14, 0.03, 0.14), star_col, star_col, rings=6, sectors=10)
+    mesh.add_ellipsoid((-4.6, 0.22, 1.2), (0.58, 0.32, 0.48), rock_col, rock_col, rings=7, sectors=10)
+    mesh.add_ellipsoid((4.2, 0.18, 2.8), (0.48, 0.26, 0.40), rock_col, rock_col, rings=7, sectors=10)
+    mesh.add_ellipsoid((0.95, 0.025, 3.1), (0.18, 0.04, 0.18), star_col, star_col, rings=5, sectors=8)
 
     buf = BinaryBufferWriter()
     prim = pack_mesh_to_primitive(mesh, buf, material_idx=0)
@@ -1092,32 +1147,32 @@ def build_beach_environment(out_path: Path) -> None:
 
 
 def build_lagoon_environment(out_path: Path) -> None:
-    """Build stylized Starlight Lagoon / Cozy Spa diorama with center stone pad at y = 0.0."""
+    """Build explorable Starlight Lagoon sanctuary with stone pad at y = 0.0 and outer crystal atolls."""
     mesh = MeshBuilder(skinned=False)
 
     stone_top = hex_rgba("#526488")
     stone_rim = hex_rgba("#384463")
     water_glow = hex_rgba("#3CE8FF")
-    water_deep = hex_rgba("#1C6EB8")
+    water_deep = hex_rgba("#12396B")
     crystal_col = hex_rgba("#90F7FF")
     lantern_gold = hex_rgba("#FFE07D")
     moss_col = hex_rgba("#4BBFA5")
 
-    # Outer glowing aqua spring ring
-    mesh.add_cylinder_or_cone((0.0, -0.26, 0.0), (0.0, -0.05, 0.0), 3.40, 3.35, water_deep, water_glow, sectors=32, rings=1)
-    # Central smooth slate/sandstone sanctuary pad (top exactly y = 0.0)
-    mesh.add_cylinder_or_cone((0.0, -0.14, 0.0), (0.0, 0.0, 0.0), 2.05, 1.90, stone_rim, stone_top, sectors=28, rings=2)
+    add_horizon_ring(mesh, water_deep, stone_rim, moss_col)
 
-    # Cozy mossy boulders & glowing crystal pillars around back edge
-    pillars = [(-1.85, -1.25, 1.0), (1.75, -1.35, 0.92), (-0.45, -2.05, 1.15)]
+    # Outer glowing aqua spring terrace
+    mesh.add_cylinder_or_cone((0.0, -0.26, 0.0), (0.0, -0.06, 0.0), 9.2, 9.2, water_deep, water_glow, sectors=36, rings=1)
+    # Central smooth sandstone/slate sanctuary (top at y = 0.0)
+    mesh.add_cylinder_or_cone((0.0, -0.15, 0.0), (0.0, 0.0, 0.0), 7.6, 7.2, stone_rim, stone_top, sectors=32, rings=2)
+
+    add_interactive_zone_markers(mesh, hex_rgba("#7E57C2"), moss_col, stone_rim, water_glow)
+
+    # Cozy mossy boulders & glowing crystal pillars around island perimeter
+    pillars = [(-4.8, -4.2, 1.3), (4.6, -4.4, 1.2), (-0.8, -5.8, 1.45), (5.2, 3.2, 1.15), (-5.4, 2.8, 1.2)]
     for px, pz, sc in pillars:
-        mesh.add_ellipsoid((px, 0.14, pz), (0.42 * sc, 0.24 * sc, 0.36 * sc), moss_col, stone_rim, rings=8, sectors=12)
-        mesh.add_cylinder_or_cone((px, 0.12, pz), (px, 0.95 * sc, pz), 0.15 * sc, 0.03 * sc, water_deep, crystal_col, sectors=6, rings=2)
-        mesh.add_ellipsoid((px + 0.18 * sc, 0.42 * sc, pz + 0.12 * sc), (0.07, 0.07, 0.07), lantern_gold, lantern_gold, rings=6, sectors=10)
-
-    # Floating lily/spa stepping stones
-    for sx, sz in [(-1.35, 0.95), (1.45, 0.85), (2.25, -0.15)]:
-        mesh.add_cylinder_or_cone((sx, -0.04, sz), (sx, 0.02, sz), 0.36, 0.32, stone_rim, moss_col, sectors=14, rings=1)
+        mesh.add_ellipsoid((px, 0.18, pz), (0.55 * sc, 0.30 * sc, 0.48 * sc), moss_col, stone_rim, rings=7, sectors=10)
+        mesh.add_cylinder_or_cone((px, 0.14, pz), (px, 1.35 * sc, pz), 0.20 * sc, 0.04 * sc, water_deep, crystal_col, sectors=6, rings=2)
+        mesh.add_ellipsoid((px + 0.24 * sc, 0.56 * sc, pz + 0.16 * sc), (0.09, 0.09, 0.09), lantern_gold, lantern_gold, rings=5, sectors=8)
 
     buf = BinaryBufferWriter()
     prim = pack_mesh_to_primitive(mesh, buf, material_idx=0)
@@ -1138,6 +1193,107 @@ def build_lagoon_environment(out_path: Path) -> None:
         "accessors": buf.accessors,
     }
     write_glb(out_path, gltf_json, bytes(buf.data))
+
+
+def build_grid_and_avatars(out_dir: Path) -> None:
+    """Builds toggleable reference floor grid + simple low-poly gray 3P companion & 1P hands."""
+    # 1. Floor Reference Grid (10m x 10m meter lines at y = 0.012m)
+    grid = MeshBuilder(skinned=False)
+    minor_col = hex_rgba("#60728A", 0.65)
+    major_col = hex_rgba("#52D1FF", 0.85)
+    x_axis_col = hex_rgba("#FF647C", 0.95)
+    z_axis_col = hex_rgba("#4BA3FF", 0.95)
+    y_g = 0.012
+    span = 5.0
+    for step in range(-10, 11):
+        coord = step * 0.5
+        is_major = (step % 2 == 0)
+        if step == 0:
+            grid.add_flat_strip((-span, y_g + 0.002, 0.0), (span, y_g + 0.002, 0.0), 0.018, x_axis_col)
+            grid.add_flat_strip((0.0, y_g + 0.002, -span), (0.0, y_g + 0.002, span), 0.018, z_axis_col)
+        else:
+            col = major_col if is_major else minor_col
+            hw = 0.011 if is_major else 0.006
+            grid.add_flat_strip((-span, y_g, coord), (span, y_g, coord), hw, col)
+            grid.add_flat_strip((coord, y_g, -span), (coord, y_g, span), hw, col)
+
+    buf_g = BinaryBufferWriter()
+    prim_g = pack_mesh_to_primitive(grid, buf_g, 0)
+    write_glb(
+        out_dir / "prop_grid_reference.glb",
+        {
+            "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "ReferenceGrid", "mesh": 0}],
+            "meshes": [{"primitives": [prim_g]}],
+            "materials": [{
+                "doubleSided": True,
+                "alphaMode": "BLEND",
+                "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.0, "roughnessFactor": 0.95},
+            }],
+            "buffers": [{"byteLength": len(buf_g.data)}],
+            "bufferViews": buf_g.buffer_views,
+            "accessors": buf_g.accessors,
+        },
+        bytes(buf_g.data),
+    )
+
+    # 2. 3P Companion Gray Avatar (simple head + torso + twin floating gray hands, grounded y = 0)
+    av = MeshBuilder(skinned=False)
+    gray_body = hex_rgba("#7B828E")
+    gray_head = hex_rgba("#AEB6C2")
+    gray_hand = hex_rgba("#C2C9D4")
+    visor_dark = hex_rgba("#2B313B")
+    # Rounded capsule torso
+    av.add_ellipsoid((0.0, 0.42, 0.0), (0.20, 0.36, 0.16), gray_head, gray_body, rings=10, sectors=14)
+    # Floating rounded gray head
+    av.add_ellipsoid((0.0, 0.96, 0.0), (0.19, 0.20, 0.19), gray_head, gray_body, rings=10, sectors=14)
+    # Minimal visor eye bar facing +Z
+    av.add_ellipsoid((0.0, 0.96, 0.165), (0.11, 0.045, 0.045), visor_dark, visor_dark, rings=6, sectors=10)
+    # Twin floating gray hands
+    av.add_ellipsoid((-0.30, 0.48, 0.14), (0.075, 0.075, 0.095), gray_hand, gray_body, rings=8, sectors=10)
+    av.add_ellipsoid((0.30, 0.48, 0.14), (0.075, 0.075, 0.095), gray_hand, gray_body, rings=8, sectors=10)
+
+    buf_a = BinaryBufferWriter()
+    prim_a = pack_mesh_to_primitive(av, buf_a, 0)
+    write_glb(
+        out_dir / "avatar_companion_placeholder.glb",
+        {
+            "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "GrayCompanion", "mesh": 0}],
+            "meshes": [{"primitives": [prim_a]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.04, "roughnessFactor": 0.65}}],
+            "buffers": [{"byteLength": len(buf_a.data)}],
+            "bufferViews": buf_a.buffer_views,
+            "accessors": buf_a.accessors,
+        },
+        bytes(buf_a.data),
+    )
+
+    # 3. 1P Foreground Gray Hands (pair of clean low-poly neutral gray hands)
+    hands = MeshBuilder(skinned=False)
+    hands.add_ellipsoid((-0.24, 0.0, -0.35), (0.065, 0.065, 0.09), gray_hand, gray_body, rings=8, sectors=10)
+    hands.add_ellipsoid((0.24, 0.0, -0.35), (0.065, 0.065, 0.09), gray_hand, gray_body, rings=8, sectors=10)
+    buf_h = BinaryBufferWriter()
+    prim_h = pack_mesh_to_primitive(hands, buf_h, 0)
+    write_glb(
+        out_dir / "avatar_fp_hands_placeholder.glb",
+        {
+            "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "GrayFPHands", "mesh": 0}],
+            "meshes": [{"primitives": [prim_h]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.04, "roughnessFactor": 0.65}}],
+            "buffers": [{"byteLength": len(buf_h.data)}],
+            "bufferViews": buf_h.buffer_views,
+            "accessors": buf_h.accessors,
+        },
+        bytes(buf_h.data),
+    )
 
 
 def build_props(out_dir: Path) -> None:
@@ -1264,6 +1420,7 @@ def main() -> None:
     build_beach_environment(out_dir / "env_beach_placeholder.glb")
     build_lagoon_environment(out_dir / "env_lagoon_placeholder.glb")
     build_props(out_dir)
+    build_grid_and_avatars(out_dir)
 
     for p in sorted(out_dir.glob("*.glb")):
         print(f"Generated {p.name}: {p.stat().st_size} bytes")

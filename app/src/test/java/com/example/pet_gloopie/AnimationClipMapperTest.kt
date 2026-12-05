@@ -113,4 +113,15 @@ class AnimationClipMapperTest {
         assertNotNull(idx)
         assertEquals(0, idx)
     }
+
+    @Test
+    fun hitEncountAndSplashStagesDefaultToNonLooping() {
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_Hit"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_GetUp_FrontDown"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_Encount"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_InkJet_Start"))
+        assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_InkJet_End"))
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_InkJet_Loop"))
+        assertEquals(8, com.example.pet_gloopie.model.PalEyeExpression.entries.count { it.name != "AUTO" })
+    }
 }

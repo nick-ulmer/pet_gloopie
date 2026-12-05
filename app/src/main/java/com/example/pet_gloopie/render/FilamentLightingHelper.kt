@@ -1,15 +1,14 @@
 package com.example.pet_gloopie.render
 
 import android.opengl.Matrix
-import android.util.Log
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.ModelDiagnostics
 import com.example.pet_gloopie.model.PalAssetOption
+import com.example.pet_gloopie.model.PalEyeExpression
 import com.example.pet_gloopie.model.PetActionState
 import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
-import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
 import com.google.android.filament.View
@@ -319,55 +318,33 @@ object FilamentLightingHelper {
     }
 
     /**
-     * Locates Palworld's 2x4 sprite-atlas eye material (`MI_OctopusGirl_Eye` or Neutral variant)
-     * and logs available UV transform parameters once per model load.
+     * Resolves `(uOffset, vOffset)` in Palworld's 2x4 eye expression sprite atlas based on
+     * explicit Studio override or dynamic World mood + natural blinking.
      */
-    fun findEyeMaterialInstance(asset: FilamentAsset): MaterialInstance? {
-        val eyeMi = asset.instance.materialInstances.firstOrNull { mi ->
-            mi.name.contains("eye", ignoreCase = true)
-        }
-        if (eyeMi != null) {
-            val params = runCatching {
-                eyeMi.material.parameters.joinToString { it.name }
-            }.getOrDefault("")
-            Log.d("GloopieEyeAtlas", "Eye material=${eyeMi.name}, params=[$params]")
-        }
-        return eyeMi
-    }
-
-    /**
-     * Animates natural periodic blinking and mood expressions across the 2x4 Palworld eye atlas
-     * via `baseColorUvMatrix` when exposed by glTFio's Ubershader.
-     */
-    fun applyEyeAtlasExpression(
-        eyeInstance: MaterialInstance?,
+    fun resolveEyeExpressionOffset(
         actionState: PetActionState,
+        overrideExpression: PalEyeExpression,
+        autoBlinkEnabled: Boolean,
         clockSec: Float,
-    ) {
-        if (eyeInstance == null) return
-        val hasUvMat = runCatching {
-            eyeInstance.material.hasParameter("baseColorUvMatrix")
-        }.getOrDefault(false)
-        if (!hasUvMat) return
-
-        val blinkCycle = clockSec % 4.2f
-        val isNaturalBlink = blinkCycle in 3.86f..4.00f
-
-        val (uOff, vOff) = when {
-            actionState == PetActionState.SLEEP -> 0.0f to 0.50f
-            actionState == PetActionState.HAPPY || actionState == PetActionState.WAVE -> 0.5f to 0.0f
-            actionState == PetActionState.SPLASH || actionState == PetActionState.PLAY -> 0.5f to 0.25f
-            isNaturalBlink -> 0.5f to 0.0f
-            else -> 0.0f to 0.0f
+    ): Pair<Float, Float> {
+        if (overrideExpression != PalEyeExpression.AUTO) {
+            return overrideExpression.uOffset to overrideExpression.vOffset
         }
 
-        val mat3 = floatArrayOf(
-            1f, 0f, 0f,
-            0f, 1f, 0f,
-            uOff, vOff, 1f,
-        )
-        runCatching {
-            eyeInstance.setParameter("baseColorUvMatrix", MaterialInstance.FloatElement.MAT3, mat3, 0, 1)
+        val blinkCycle = clockSec % 4.0f
+        val isNaturalBlink = autoBlinkEnabled && blinkCycle in 3.74f..3.88f
+
+        return when {
+            actionState == PetActionState.SLEEP -> PalEyeExpression.SLEEPY.uOffset to PalEyeExpression.SLEEPY.vOffset
+            actionState == PetActionState.HAPPY || actionState == PetActionState.WAVE -> {
+                PalEyeExpression.HAPPY.uOffset to PalEyeExpression.HAPPY.vOffset
+            }
+            actionState == PetActionState.SPLASH || actionState == PetActionState.PLAY -> {
+                PalEyeExpression.FIERCE.uOffset to PalEyeExpression.FIERCE.vOffset
+            }
+            actionState == PetActionState.EAT -> PalEyeExpression.CALM.uOffset to PalEyeExpression.CALM.vOffset
+            isNaturalBlink -> PalEyeExpression.SLEEPY.uOffset to PalEyeExpression.SLEEPY.vOffset
+            else -> PalEyeExpression.NORMAL.uOffset to PalEyeExpression.NORMAL.vOffset
         }
     }
 }

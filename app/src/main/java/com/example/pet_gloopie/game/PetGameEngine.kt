@@ -241,6 +241,32 @@ object PetGameEngine {
                     bubble = "Sparkling Aqua Splash! +24 Clean"
                 }
             }
+
+            PetInteraction.CAKE -> {
+                isSleeping = false
+                hunger = (hunger + 30f).coerceIn(MIN_STAT, MAX_STAT)
+                mood = (mood + 14f).coerceIn(MIN_STAT, MAX_STAT)
+                xpGain = 18
+                durationSec = 2.8f
+                bubble = "Sweet Pal Cake!"
+            }
+
+            PetInteraction.BED -> {
+                isSleeping = true
+                energy = (energy + 25f).coerceIn(MIN_STAT, MAX_STAT)
+                triggeredState = PetActionState.SLEEP
+                durationSec = 3.5f
+                xpGain = 12
+                bubble = "Cozy Straw Bed Nap..."
+            }
+
+            PetInteraction.INKJET, PetInteraction.JUMP, PetInteraction.BONK -> {
+                isSleeping = false
+                mood = (mood + 10f).coerceIn(MIN_STAT, MAX_STAT)
+                xpGain = 14
+                durationSec = 2.4f
+                bubble = interaction.label
+            }
         }
 
         // Apply XP & level ups

@@ -186,18 +186,37 @@ class AssetCatalog(private val context: Context) {
                 "icons_and_ui/berry.png",
                 "placeholders/icon_berry_placeholder.png",
             )
+            "cake" -> listOf(
+                "icons_and_ui/items_and_food/food_cake.png",
+                "icons_and_ui/items_and_food/food_berries.png",
+            )
             "play" -> listOf(
                 "icons_and_ui/items_and_food/palsphere_normal.png",
                 "icons_and_ui/ball.png",
                 "placeholders/icon_ball_placeholder.png",
             )
+            "bed" -> listOf("icons_and_ui/care_and_status/icon_bed.png")
             "splash" -> listOf(
                 "icons_and_ui/items_and_food/item_water_bucket.png",
                 "icons_and_ui/care_and_status/icon_watering.png",
             )
+            "inkjet" -> listOf("icons_and_ui/elements/element_dark.png")
+            "jump" -> listOf("icons_and_ui/care_and_status/icon_rare_lucky.png")
             else -> listOf("icons_and_ui/${interactionName.lowercase()}.png")
         }
         return candidates.firstOrNull { assetExists(it) }
+    }
+
+    /**
+     * Resolves extracted 2x4 eye expression sprite atlas PNG (`eye_atlas.png`) for a built-in Pal.
+     */
+    fun resolveEyeAtlasPath(palId: String): String? {
+        val path = when (palId) {
+            "pal_gloopie" -> "pals/gloopie/eye_atlas.png"
+            "pal_gloopie_primo" -> "pals/gloopie_primo/eye_atlas.png"
+            else -> null
+        }
+        return path?.takeIf { assetExists(it) }
     }
 
     /**
@@ -225,6 +244,8 @@ class AssetCatalog(private val context: Context) {
      */
     fun resolvePropAssetPath(defaultPlaceholderPath: String): String {
         val candidates = when {
+            defaultPlaceholderPath.contains("cake") -> listOf("props/cake_set.glb", "props/berry_red.glb", "placeholders/prop_berry_placeholder.glb")
+            defaultPlaceholderPath.contains("bed") -> listOf("props/pal_bed_primitive.glb", "props/japanese_cushion.glb", "placeholders/prop_cushion_placeholder.glb")
             defaultPlaceholderPath.contains("berry") -> listOf("props/berry_red.glb", "props/berry.glb")
             defaultPlaceholderPath.contains("ball") -> listOf("props/pal_sphere.glb", "props/ball.glb")
             defaultPlaceholderPath.contains("cushion") -> listOf("props/japanese_cushion.glb", "props/cushion.glb")
@@ -234,18 +255,15 @@ class AssetCatalog(private val context: Context) {
         return candidates.firstOrNull { assetExists(it) } ?: defaultPlaceholderPath
     }
 
-    /**
-     * Resolves all existing audio variants for a pet cue (supporting multiple extracted
-     * Palworld `.wav` cries under `assets/audio/custom/`), falling back to our `.wav` chimes.
-     */
+    /** Resolves audio variants for both care interactions and toybox actions. */
     fun resolveSoundAssetPaths(cueKey: String): List<String> {
         val normalized = cueKey.lowercase()
         val customCandidates = when (normalized) {
-            "pet" -> listOf(
+            "pet", "jump", "wave", "levelup" -> listOf(
                 "audio/custom/octopusgirl_cry_joy.wav",
                 "audio/custom/octopusgirl_cry_extra.wav",
             )
-            "eat" -> listOf(
+            "eat", "cake" -> listOf(
                 "audio/custom/octopusgirl_cry_extra.wav",
                 "audio/custom/octopusgirl_cry_joy.wav",
             )
@@ -253,19 +271,17 @@ class AssetCatalog(private val context: Context) {
                 "audio/custom/octopusgirl_cry_joy.wav",
                 "audio/custom/octopusgirl_cry_extra.wav",
             )
-            "nap" -> listOf(
+            "nap", "bed" -> listOf(
                 "audio/custom/octopusgirl_cry_sorrow.wav",
                 "audio/custom/octopusgirl_cry_extra.wav",
             )
-            "wave" -> listOf(
-                "audio/custom/octopusgirl_cry_joy.wav",
+            "bonk", "hit" -> listOf(
+                "audio/custom/octopusgirl_cry_pain.wav",
+                "audio/custom/octopusgirl_cry_anger.wav",
             )
-            "splash" -> listOf(
+            "splash", "inkjet" -> listOf(
                 "audio/custom/octopusgirl_inkjet_attack.wav",
                 "audio/custom/octopusgirl_inkjet_smoke.wav",
-            )
-            "levelup" -> listOf(
-                "audio/custom/octopusgirl_cry_joy.wav",
             )
             else -> emptyList()
         } + listOf(
@@ -276,7 +292,14 @@ class AssetCatalog(private val context: Context) {
         val existingCustom = customCandidates.filter { assetExists(it) }.distinct()
         if (existingCustom.isNotEmpty()) return existingCustom
 
-        val fallback = "placeholders/sfx_$normalized.wav"
+        val fallbackKey = when (normalized) {
+            "cake" -> "eat"
+            "bed" -> "nap"
+            "inkjet" -> "splash"
+            "jump", "bonk", "hit" -> "play"
+            else -> normalized
+        }
+        val fallback = "placeholders/sfx_$fallbackKey.wav"
         return if (assetExists(fallback)) listOf(fallback) else emptyList()
     }
 

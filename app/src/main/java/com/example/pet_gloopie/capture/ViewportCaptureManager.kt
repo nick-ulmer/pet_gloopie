@@ -14,9 +14,12 @@ import android.provider.MediaStore
 import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
+import com.example.pet_gloopie.assets.AssetCatalog
 import com.example.pet_gloopie.model.CapturedSnapshot
 import com.example.pet_gloopie.model.RecordedClip
+import com.example.pet_gloopie.model.RecordedTimeline
 import com.example.pet_gloopie.model.RendererPrototypeMode
+import com.example.pet_gloopie.render.OfflineVideoRenderer
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -38,8 +41,8 @@ enum class RecordingPipelineOption(
         description = "Uses Android PixelCopy on Filament's SurfaceView to capture crisp ARGB PNGs.",
     ),
     MEDIA_RECORDER_SURFACE(
-        title = "Portrait MP4 Recorder (Active Now)",
-        description = "Streams HUD-free 720p H.264 frames from the live 3D surface into MediaRecorder via hardware canvas.",
+        title = "Two-Pass HD Offline Recorder (Active Now)",
+        description = "Captures zero-lag 60Hz scene keyframes live, then renders deterministic 30 FPS H.264 MP4 offscreen into Movies/GloopiePet.",
     ),
     MEDIA_PROJECTION_SCREEN(
         title = "Full Portrait Screen + HUD (Future)",
@@ -475,5 +478,41 @@ class ViewportCaptureManager(private val context: Context) {
 
     fun deleteRecording(clip: RecordedClip): Boolean {
         return File(clip.filePath).delete()
+    }
+
+    /**
+     * Renders a recorded timeline offline using an isolated headless Filament SwapChain +
+     * `Renderer.readPixels` -> `MediaCodec` + `MediaMuxer` for constant 30 FPS portrait MP4 output.
+     */
+    suspend fun renderOfflineTimelineToMp4(
+        assetCatalog: AssetCatalog,
+        timeline: RecordedTimeline,
+        prototypeMode: RendererPrototypeMode,
+        onProgress: (Float) -> Unit,
+    ): Result<RecordedClip> = runCatching {
+        val now = System.currentTimeMillis()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
+        val safePal = timeline.pal.displayName.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val outFile = File(recordingsDir, "${safePal}_HD_$stamp.mp4")
+
+        val renderer = OfflineVideoRenderer(assetCatalog)
+        val durationSec = renderer.renderTimelineToMp4(timeline, outFile, onProgress).getOrThrow()
+
+        if (!outFile.exists() || outFile.length() <= 1024L) {
+            runCatching { outFile.delete() }
+            throw IllegalStateException("Rendered MP4 output was empty.")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            exportMp4ToMediaStore(outFile)
+        }
+        RecordedClip(
+            id = UUID.randomUUID().toString(),
+            filePath = outFile.absolutePath,
+            fileName = outFile.name,
+            durationSec = durationSec,
+            timestampEpochMs = now,
+            palName = timeline.pal.displayName,
+            prototypeMode = prototypeMode,
+        )
     }
 }
