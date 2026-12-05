@@ -249,6 +249,7 @@ class AssetCatalog(private val context: Context) {
             defaultPlaceholderPath.contains("berry") -> listOf("props/berry_red.glb", "props/berry.glb")
             defaultPlaceholderPath.contains("ball") -> listOf("props/pal_sphere.glb", "props/ball.glb")
             defaultPlaceholderPath.contains("cushion") -> listOf("props/japanese_cushion.glb", "props/cushion.glb")
+            defaultPlaceholderPath.contains("pool") -> listOf("props/water_pool.glb", "placeholders/prop_water_pool_placeholder.glb")
             defaultPlaceholderPath.contains("sponge") -> listOf("props/sponge.glb")
             else -> emptyList()
         }
@@ -275,6 +276,14 @@ class AssetCatalog(private val context: Context) {
                 "audio/custom/octopusgirl_cry_sorrow.wav",
                 "audio/custom/octopusgirl_cry_extra.wav",
             )
+            "pickup" -> listOf(
+                "audio/custom/octopusgirl_cry_sorrow.wav",
+                "audio/custom/octopusgirl_cry_pain.wav",
+            )
+            "putdown", "drop" -> listOf(
+                "audio/custom/octopusgirl_cry_joy.wav",
+                "audio/custom/octopusgirl_cry_extra.wav",
+            )
             "bonk", "hit" -> listOf(
                 "audio/custom/octopusgirl_cry_pain.wav",
                 "audio/custom/octopusgirl_cry_anger.wav",
@@ -295,6 +304,8 @@ class AssetCatalog(private val context: Context) {
         val fallbackKey = when (normalized) {
             "cake" -> "eat"
             "bed" -> "nap"
+            "pickup" -> "nap"
+            "putdown", "drop" -> "wave"
             "inkjet" -> "splash"
             "jump", "bonk", "hit" -> "play"
             else -> normalized

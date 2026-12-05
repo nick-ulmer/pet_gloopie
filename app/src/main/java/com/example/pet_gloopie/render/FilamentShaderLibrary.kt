@@ -37,6 +37,9 @@ class FilamentShaderLibrary(private val engine: Engine) {
     private var rimBasicMaterial: Material? = null
     private var holoMaterial: Material? = null
     private var eyeAtlasMaterial: Material? = null
+    private var hiddenBrowMaterial: Material? = null
+    private var hiddenBrowInstance: MaterialInstance? = null
+    private var lastBrowsVisible: Boolean? = null
     private var activeEyeAtlasTexture: Texture? = null
     private var activeEyeAtlasInstance: MaterialInstance? = null
     private val eyeSampler = TextureSampler(
@@ -51,6 +54,7 @@ class FilamentShaderLibrary(private val engine: Engine) {
      */
     private val originalMaterials = mutableMapOf<Int, MutableList<MaterialInstance>>()
     private val swappedEyeOriginals = mutableListOf<Triple<Int, Int, MaterialInstance>>()
+    private val swappedBrowOriginals = mutableListOf<Triple<Int, Int, MaterialInstance>>()
 
     fun captureOriginalMaterials(asset: FilamentAsset) {
         if (isDestroyed) return
@@ -91,7 +95,14 @@ class FilamentShaderLibrary(private val engine: Engine) {
                     val eyeOverride = activeEyeAtlasInstance
                     val isSwappedEye = eyeOverride != null &&
                         swappedEyeOriginals.any { it.first == entity && it.second == primIdx }
-                    rm.setMaterialInstanceAt(rInst, primIdx, if (isSwappedEye) eyeOverride else origMat)
+                    val hideBrow = lastBrowsVisible == false &&
+                        swappedBrowOriginals.any { it.first == entity && it.second == primIdx }
+                    val targetMat = when {
+                        isSwappedEye -> eyeOverride
+                        hideBrow -> hiddenBrowInstance ?: origMat
+                        else -> origMat
+                    }
+                    rm.setMaterialInstanceAt(rInst, primIdx, targetMat)
                 }
             }
             destroyInstances(previousOverrides)
@@ -312,6 +323,15 @@ class FilamentShaderLibrary(private val engine: Engine) {
         }
         swappedEyeOriginals.clear()
 
+        for ((entity, primIdx, origMat) in swappedBrowOriginals) {
+            val rInst = rm.getInstance(entity)
+            if (rInst != 0 && primIdx < rm.getPrimitiveCount(rInst)) {
+                rm.setMaterialInstanceAt(rInst, primIdx, origMat)
+            }
+        }
+        swappedBrowOriginals.clear()
+        lastBrowsVisible = null
+
         for ((entity, mats) in originalMaterials) {
             val rInst = rm.getInstance(entity)
             if (rInst == 0) continue
@@ -343,12 +363,28 @@ class FilamentShaderLibrary(private val engine: Engine) {
      */
     fun installEyeAtlasMaterial(asset: FilamentAsset, eyeBitmap: Bitmap?): MaterialInstance? {
         if (isDestroyed || eyeBitmap == null) return null
+        swappedBrowOriginals.clear()
+        lastBrowsVisible = null
+
+        val rm = engine.renderableManager
+        for (entity in asset.renderableEntities) {
+            val rInst = rm.getInstance(entity)
+            if (rInst == 0) continue
+            val primCount = rm.getPrimitiveCount(rInst)
+            for (p in 0 until primCount) {
+                val currentMat = rm.getMaterialInstanceAt(rInst, p)
+                val matName = currentMat.name
+                if (matName.contains("brow", ignoreCase = true) || matName.contains("lash", ignoreCase = true)) {
+                    swappedBrowOriginals.add(Triple(entity, p, currentMat))
+                }
+            }
+        }
+
         val targetEyeMi = asset.instance.materialInstances.firstOrNull { mi ->
             mi.name.contains("eye", ignoreCase = true)
         } ?: return null
 
         val targetName = targetEyeMi.name
-        val rm = engine.renderableManager
         for (entity in asset.renderableEntities) {
             val rInst = rm.getInstance(entity)
             if (rInst == 0) continue
@@ -390,6 +426,51 @@ class FilamentShaderLibrary(private val engine: Engine) {
     fun updateEyeAtlasOffset(uOffset: Float, vOffset: Float) {
         if (isDestroyed) return
         activeEyeAtlasInstance?.setParameter("uvOffset", uOffset, vOffset)
+    }
+
+    /**
+     * Shows or hides Palworld's separate lash/brow primitive (`MI_OctopusGirl_Brow`) so Happy,
+     * Wink, and Dizzy sprites never draw redundant open-eye lashes on top.
+     */
+    fun updateBrowVisibility(visible: Boolean) {
+        if (isDestroyed || swappedBrowOriginals.isEmpty()) return
+        if (lastBrowsVisible == visible) return
+        lastBrowsVisible = visible
+        val rm = engine.renderableManager
+        val hiddenInst = if (!visible) {
+            hiddenBrowInstance ?: buildHiddenBrowMaterial().also {
+                hiddenBrowMaterial = it
+                hiddenBrowInstance = it.createInstance()
+            }.let { hiddenBrowInstance!! }
+        } else {
+            null
+        }
+        for ((entity, primIdx, origMat) in swappedBrowOriginals) {
+            val rInst = rm.getInstance(entity)
+            if (rInst != 0 && primIdx < rm.getPrimitiveCount(rInst)) {
+                rm.setMaterialInstanceAt(rInst, primIdx, hiddenInst ?: origMat)
+            }
+        }
+    }
+
+    private fun buildHiddenBrowMaterial(): Material {
+        val builder = MaterialBuilder()
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(MaterialBuilder.TargetApi.OPENGL)
+            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+            .name("GloopieHiddenBrow")
+            .shading(MaterialBuilder.Shading.UNLIT)
+            .blending(MaterialBuilder.BlendingMode.MASKED)
+            .maskThreshold(0.5f)
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    prepareMaterial(material);
+                    material.baseColor = vec4(0.0);
+                }
+                """.trimIndent()
+            )
+        return compilePackage(builder)
     }
 
     private fun buildEyeAtlasMaterial(): Material {
@@ -435,6 +516,8 @@ class FilamentShaderLibrary(private val engine: Engine) {
         activeEyeAtlasInstance = null
         activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
         activeEyeAtlasTexture = null
+        hiddenBrowInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+        hiddenBrowInstance = null
         compiledMaterials.forEach { runCatching { engine.destroyMaterial(it) } }
         compiledMaterials.clear()
         toonColorMaterial = null
@@ -443,5 +526,6 @@ class FilamentShaderLibrary(private val engine: Engine) {
         rimBasicMaterial = null
         holoMaterial = null
         eyeAtlasMaterial = null
+        hiddenBrowMaterial = null
     }
 }

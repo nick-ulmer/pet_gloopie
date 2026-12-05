@@ -318,6 +318,43 @@ object FilamentLightingHelper {
     }
 
     /**
+     * Resolves active [PalEyeExpression] based on explicit Studio override or dynamic World mood + blink.
+     */
+    fun resolveEffectiveEyeExpression(
+        actionState: PetActionState,
+        overrideExpression: PalEyeExpression,
+        autoBlinkEnabled: Boolean,
+        clockSec: Float,
+    ): PalEyeExpression {
+        if (overrideExpression != PalEyeExpression.AUTO) {
+            return overrideExpression
+        }
+
+        val blinkCycle = clockSec % 4.0f
+        val isNaturalBlink = autoBlinkEnabled && blinkCycle in 3.74f..3.88f
+
+        return when {
+            actionState == PetActionState.PICKED_UP -> PalEyeExpression.TEARY
+            actionState == PetActionState.SLEEP -> PalEyeExpression.SLEEPY
+            actionState == PetActionState.HAPPY || actionState == PetActionState.WAVE -> PalEyeExpression.HAPPY
+            actionState == PetActionState.SPLASH || actionState == PetActionState.PLAY -> PalEyeExpression.FIERCE
+            actionState == PetActionState.EAT -> PalEyeExpression.CALM
+            isNaturalBlink -> PalEyeExpression.SLEEPY
+            else -> PalEyeExpression.NORMAL
+        }
+    }
+
+    /**
+     * Eyelashes/brows (`MI_OctopusGirl_Brow`) stay visible for Normal/Calm/Focused/Sleepy/Teary,
+     * and are hidden cleanly for Happy, Wink, and Dizzy expressions.
+     */
+    fun shouldShowBrows(expression: PalEyeExpression): Boolean {
+        return expression != PalEyeExpression.HAPPY &&
+            expression != PalEyeExpression.WINK &&
+            expression != PalEyeExpression.DIZZY
+    }
+
+    /**
      * Resolves `(uOffset, vOffset)` in Palworld's 2x4 eye expression sprite atlas based on
      * explicit Studio override or dynamic World mood + natural blinking.
      */
@@ -327,24 +364,7 @@ object FilamentLightingHelper {
         autoBlinkEnabled: Boolean,
         clockSec: Float,
     ): Pair<Float, Float> {
-        if (overrideExpression != PalEyeExpression.AUTO) {
-            return overrideExpression.uOffset to overrideExpression.vOffset
-        }
-
-        val blinkCycle = clockSec % 4.0f
-        val isNaturalBlink = autoBlinkEnabled && blinkCycle in 3.74f..3.88f
-
-        return when {
-            actionState == PetActionState.SLEEP -> PalEyeExpression.SLEEPY.uOffset to PalEyeExpression.SLEEPY.vOffset
-            actionState == PetActionState.HAPPY || actionState == PetActionState.WAVE -> {
-                PalEyeExpression.HAPPY.uOffset to PalEyeExpression.HAPPY.vOffset
-            }
-            actionState == PetActionState.SPLASH || actionState == PetActionState.PLAY -> {
-                PalEyeExpression.FIERCE.uOffset to PalEyeExpression.FIERCE.vOffset
-            }
-            actionState == PetActionState.EAT -> PalEyeExpression.CALM.uOffset to PalEyeExpression.CALM.vOffset
-            isNaturalBlink -> PalEyeExpression.SLEEPY.uOffset to PalEyeExpression.SLEEPY.vOffset
-            else -> PalEyeExpression.NORMAL.uOffset to PalEyeExpression.NORMAL.vOffset
-        }
+        val expr = resolveEffectiveEyeExpression(actionState, overrideExpression, autoBlinkEnabled, clockSec)
+        return expr.uOffset to expr.vOffset
     }
 }

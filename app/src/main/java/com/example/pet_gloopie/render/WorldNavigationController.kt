@@ -2,6 +2,7 @@ package com.example.pet_gloopie.render
 
 import com.example.pet_gloopie.model.CameraNavMode
 import com.example.pet_gloopie.model.PetInteraction
+import com.example.pet_gloopie.model.WorldItemKind
 import com.example.pet_gloopie.model.WorldStation
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -29,10 +30,11 @@ class WorldNavigationController {
          * landmark geometry generated in `tools/generate_placeholder_glbs.py`.
          */
         val WORLD_STATIONS: List<WorldStation> = listOf(
-            WorldStation("station_nap", "Nap Mat", -2.3f, -1.6f, PetInteraction.NAP),
-            WorldStation("station_snack", "Snack Stump", 2.2f, -1.4f, PetInteraction.FEED),
-            WorldStation("station_tidepool", "Tidepool", 2.0f, 1.8f, PetInteraction.SPLASH),
-            WorldStation("station_play", "Play Ring", -1.9f, 1.6f, PetInteraction.PLAY),
+            WorldStation("station_bed", "Straw Bed", -2.35f, -1.55f, PetInteraction.BED),
+            WorldStation("station_nap", "Cushion", -1.05f, -2.15f, PetInteraction.NAP),
+            WorldStation("station_tidepool", "Water Pool", 2.05f, 1.75f, PetInteraction.SPLASH),
+            WorldStation("station_snack", "Snack Area", 2.25f, -1.15f, PetInteraction.FEED),
+            WorldStation("station_play", "Play Ring", -1.90f, 1.65f, PetInteraction.PLAY),
         )
     }
 
@@ -55,6 +57,20 @@ class WorldNavigationController {
     // Tap handler registered by active PetWorld surface for multi-touch 1P/3P overlay taps
     var onSurfaceTap: ((Float, Float) -> Unit)? = null
 
+    // --- Interactive World Item & Gloopie Carry State ---
+    var heldWorldItem: WorldItemKind? = null
+    var isCarryingPal: Boolean = false
+    private val itemRespawnAtMs = mutableMapOf<WorldItemKind, Long>()
+
+    fun isWorldItemAvailableOnGround(kind: WorldItemKind, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (heldWorldItem == kind) return false
+        return nowMs >= (itemRespawnAtMs[kind] ?: 0L)
+    }
+
+    fun markWorldItemRespawn(kind: WorldItemKind, delayMs: Long = 5000L) {
+        itemRespawnAtMs[kind] = System.currentTimeMillis() + delayMs
+    }
+
     // --- Gloopie Locomotion State (Waypoint-driven, zero endless circles) ---
     var palX: Float = 0f
     var palZ: Float = 0f
@@ -63,6 +79,8 @@ class WorldNavigationController {
         private set
     private var targetPalX: Float = 0f
     private var targetPalZ: Float = 0f
+    private var desiredPalYawDeg: Float? = null
+    private var turnBackOnArrival: Boolean = false
     private var pendingArrivalAction: (() -> Unit)? = null
 
     fun triggerHandReach() {
@@ -72,15 +90,24 @@ class WorldNavigationController {
     fun walkPalToPoint(
         x: Float,
         z: Float,
+        facePlayerOnArrival: Boolean = false,
         onArrived: (() -> Unit)? = null,
     ) {
         val clampedR = hypot(x, z).coerceAtLeast(1e-4f)
         val scale = if (clampedR > ISLAND_MOVE_RADIUS) ISLAND_MOVE_RADIUS / clampedR else 1f
         targetPalX = x * scale
         targetPalZ = z * scale
+        turnBackOnArrival = facePlayerOnArrival
         pendingArrivalAction = onArrived
         palWalkingToTarget = hypot(targetPalX - palX, targetPalZ - palZ) > 0.12f
         if (!palWalkingToTarget) {
+            if (facePlayerOnArrival) {
+                val lookX = playerX - palX
+                val lookZ = playerZ - palZ
+                if (hypot(lookX, lookZ) > 0.25f) {
+                    desiredPalYawDeg = Math.toDegrees(atan2(lookX.toDouble(), lookZ.toDouble())).toFloat()
+                }
+            }
             pendingArrivalAction?.invoke()
             pendingArrivalAction = null
         }
@@ -88,6 +115,8 @@ class WorldNavigationController {
 
     fun cancelPalWalk() {
         palWalkingToTarget = false
+        turnBackOnArrival = false
+        desiredPalYawDeg = null
         pendingArrivalAction = null
     }
 
@@ -138,8 +167,26 @@ class WorldNavigationController {
             }
         }
 
-        // Advance Gloopie smoothly toward tapped waypoint (and invoke arrival action once)
-        if (palWalkingToTarget) {
+        // Advance Gloopie smoothly when carried by player or walking toward a waypoint
+        if (isCarryingPal) {
+            palWalkingToTarget = false
+            pendingArrivalAction = null
+            if (navMode == CameraNavMode.FIRST_PERSON) {
+                val forwardDist = 3.15f
+                val downOffset = 0.92f
+                val horizDist = (forwardDist * cos(lookPitchRad) + downOffset * sin(lookPitchRad)).coerceIn(1.25f, 3.35f)
+                val rightX = -cos(playerYawRad)
+                val rightZ = sin(playerYawRad)
+                palX = playerX + sin(playerYawRad) * horizDist + rightX * (-0.26f)
+                palZ = playerZ + cos(playerYawRad) * horizDist + rightZ * (-0.26f)
+                palYawDeg = Math.toDegrees(playerYawRad.toDouble()).toFloat() + 180f
+            } else if (navMode == CameraNavMode.THIRD_PERSON) {
+                val carryDist = 0.78f
+                palX = playerX + sin(playerYawRad) * carryDist
+                palZ = playerZ + cos(playerYawRad) * carryDist
+                palYawDeg = Math.toDegrees(playerYawRad.toDouble()).toFloat() + 180f
+            }
+        } else if (palWalkingToTarget) {
             val dx = targetPalX - palX
             val dz = targetPalZ - palZ
             val dist = hypot(dx, dz)
@@ -147,12 +194,16 @@ class WorldNavigationController {
                 palX = targetPalX
                 palZ = targetPalZ
                 palWalkingToTarget = false
-                // Turn gently back toward visitor/front once arrived
-                val lookX = playerX - palX
-                val lookZ = playerZ - palZ
-                if (hypot(lookX, lookZ) > 0.25f) {
-                    palYawDeg = Math.toDegrees(atan2(lookX.toDouble(), lookZ.toDouble())).toFloat()
+                if (turnBackOnArrival) {
+                    val lookX = playerX - palX
+                    val lookZ = playerZ - palZ
+                    if (hypot(lookX, lookZ) > 0.25f) {
+                        desiredPalYawDeg = Math.toDegrees(atan2(lookX.toDouble(), lookZ.toDouble())).toFloat()
+                    }
+                } else {
+                    desiredPalYawDeg = null
                 }
+                turnBackOnArrival = false
                 val action = pendingArrivalAction
                 pendingArrivalAction = null
                 action?.invoke()
@@ -160,7 +211,19 @@ class WorldNavigationController {
                 val stepDist = (PAL_WALK_SPEED_MPS * dtSec).coerceAtMost(dist)
                 palX += (dx / dist) * stepDist
                 palZ += (dz / dist) * stepDist
-                palYawDeg = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                desiredPalYawDeg = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+            }
+        }
+
+        // Smooth angular turn interpolation (never instant 1-frame snapping)
+        desiredPalYawDeg?.let { targetYaw ->
+            val diff = ((targetYaw - palYawDeg + 540f) % 360f) - 180f
+            val maxStep = 260f * dtSec.coerceAtLeast(0.001f)
+            if (kotlin.math.abs(diff) <= maxStep) {
+                palYawDeg = targetYaw
+                if (!palWalkingToTarget) desiredPalYawDeg = null
+            } else {
+                palYawDeg += if (diff > 0f) maxStep else -maxStep
             }
         }
     }
@@ -262,9 +325,63 @@ class WorldNavigationController {
         return hitX to hitZ
     }
 
-    /** Matches a ground tap against our 4 interactive stations if within 1.15m. */
+    /** Matches a ground tap against our interactive stations if within 1.35m. */
     fun findStationNear(hitX: Float, hitZ: Float): WorldStation? {
         return WORLD_STATIONS.minByOrNull { hypot(it.worldX - hitX, it.worldZ - hitZ) }
-            ?.takeIf { hypot(it.worldX - hitX, it.worldZ - hitZ) <= 1.15f }
+            ?.takeIf { hypot(it.worldX - hitX, it.worldZ - hitZ) <= 1.35f }
+    }
+
+    /** Matches a ground tap against visible world pickup items within 0.85m. */
+    fun findWorldItemNear(hitX: Float, hitZ: Float, nowMs: Long = System.currentTimeMillis()): WorldItemKind? {
+        return WorldItemKind.entries
+            .filter { isWorldItemAvailableOnGround(it, nowMs) }
+            .minByOrNull { hypot(it.homeX - hitX, it.homeZ - hitZ) }
+            ?.takeIf { hypot(it.homeX - hitX, it.homeZ - hitZ) <= 0.85f }
+    }
+
+    /** Finds the nearest available pickup item to the 1P/3P player within [maxDist]. */
+    fun findNearestItemToPlayer(maxDist: Float = 1.55f, nowMs: Long = System.currentTimeMillis()): WorldItemKind? {
+        return WorldItemKind.entries
+            .filter { isWorldItemAvailableOnGround(it, nowMs) }
+            .minByOrNull { hypot(it.homeX - playerX, it.homeZ - playerZ) }
+            ?.takeIf { hypot(it.homeX - playerX, it.homeZ - playerZ) <= maxDist }
+    }
+
+    /** Finds nearest station (`Bed`, `Cushion`, `Pool`) to the 1P/3P player within [maxDist]. */
+    fun findNearestDropStationToPlayer(maxDist: Float = 1.75f): WorldStation? {
+        return WORLD_STATIONS
+            .filter { it.id == "station_bed" || it.id == "station_nap" || it.id == "station_tidepool" }
+            .minByOrNull { hypot(it.worldX - playerX, it.worldZ - playerZ) }
+            ?.takeIf { hypot(it.worldX - playerX, it.worldZ - playerZ) <= maxDist }
+    }
+
+    /** Computes contextual action pill text for HUD based on proximity and what the player holds. */
+    fun computeContextualActionLabel(navMode: CameraNavMode, isPalSleeping: Boolean): String? {
+        if (isCarryingPal) {
+            val dropStation = if (navMode != CameraNavMode.ORBIT) findNearestDropStationToPlayer() else null
+            return if (dropStation != null) {
+                "Place Gloopie in ${dropStation.label}"
+            } else {
+                "Put Down Gloopie"
+            }
+        }
+        heldWorldItem?.let { held ->
+            return "Give ${held.displayName} to Gloopie"
+        }
+        if (navMode != CameraNavMode.ORBIT) {
+            val nearItem = findNearestItemToPlayer(1.55f)
+            val distToPal = hypot(palX - playerX, palZ - playerZ)
+            if (nearItem != null && hypot(nearItem.homeX - playerX, nearItem.homeZ - playerZ) <= distToPal) {
+                return "Pick Up ${nearItem.displayName}"
+            }
+            if (distToPal <= 1.85f) {
+                return if (isPalSleeping) "Wake Gloopie" else "Pick Up Gloopie"
+            }
+            val nearStation = findNearestDropStationToPlayer(1.65f)
+            if (nearStation != null) {
+                return "Send Gloopie to ${nearStation.label}"
+            }
+        }
+        return null
     }
 }

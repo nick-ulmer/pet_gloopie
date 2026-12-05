@@ -1005,8 +1005,8 @@ def add_interactive_zone_markers(mesh: MeshBuilder, mat_col: Tuple[float, float,
     mesh.add_cylinder_or_cone((-2.3, 0.0, -1.6), (-2.3, 0.025, -1.6), 0.92, 0.88, mat_col, mat_col, sectors=16, rings=1)
     # 2. Picnic Snack Stump (+2.2, -1.4)
     mesh.add_cylinder_or_cone((2.2, 0.0, -1.4), (2.2, 0.04, -1.4), 0.72, 0.68, stump_col, ring_col, sectors=14, rings=1)
-    # 3. Splash Tidepool (+2.0, +1.8)
-    mesh.add_cylinder_or_cone((2.0, 0.0, 1.8), (2.0, 0.02, 1.8), 1.05, 0.98, ring_col, pool_col, sectors=18, rings=1)
+    # 3. Splash Tidepool (+2.0, +1.8) - wide water basin marker
+    mesh.add_cylinder_or_cone((2.05, 0.0, 1.75), (2.05, 0.02, 1.75), 1.32, 1.24, ring_col, pool_col, sectors=22, rings=1)
     # 4. Play Pebble Ring (-1.9, +1.6)
     mesh.add_cylinder_or_cone((-1.9, 0.0, 1.6), (-1.9, 0.022, 1.6), 0.84, 0.80, ring_col, ring_col, sectors=16, rings=1)
 
@@ -1406,6 +1406,54 @@ def build_props(out_dir: Path) -> None:
             "accessors": buf4.accessors,
         },
         bytes(buf4.data),
+    )
+
+
+    # 5. Interactive 3D Water Pool / Oasis Basin prop (placed permanently in world)
+    pool = MeshBuilder(skinned=False)
+    stone_outer = hex_rgba("#A8B4BE")
+    stone_top = hex_rgba("#CBD5DE")
+    sand_floor = hex_rgba("#C8B88A")
+    water_deep = hex_rgba("#1E9CE0")
+    water_top = hex_rgba("#52D8FF", alpha=0.90)
+    ripple_foam = hex_rgba("#D6F9FF")
+    lily_pad = hex_rgba("#53B85A")
+
+    # Outer stone basin ring + sunken sand basin floor
+    pool.add_cylinder_or_cone((0.0, 0.0, 0.0), (0.0, 0.14, 0.0), 1.08, 0.98, stone_outer, stone_top, sectors=24, rings=2)
+    pool.add_cylinder_or_cone((0.0, 0.02, 0.0), (0.0, 0.05, 0.0), 0.86, 0.84, sand_floor, sand_floor, sectors=22, rings=1)
+    # Main shimmering aqua pool water disk + bright ripple rings
+    pool.add_cylinder_or_cone((0.0, 0.05, 0.0), (0.0, 0.115, 0.0), 0.88, 0.88, water_deep, water_top, sectors=24, rings=2)
+    pool.add_cylinder_or_cone((0.0, 0.118, 0.0), (0.0, 0.123, 0.0), 0.62, 0.60, ripple_foam, water_top, sectors=20, rings=1)
+    # Rim stones & cute floating lotus leaf + bubbles
+    rim_rocks = [
+        (0.95, 0.13, 0.15, 0.16, 0.11, 0.14),
+        (0.76, 0.14, -0.64, 0.18, 0.12, 0.15),
+        (-0.88, 0.13, 0.42, 0.17, 0.10, 0.16),
+        (-0.55, 0.13, -0.82, 0.15, 0.10, 0.14),
+    ]
+    for rx, ry, rz, sx, sy, sz in rim_rocks:
+        pool.add_ellipsoid((rx, ry, rz), (sx, sy, sz), stone_top, stone_outer, rings=6, sectors=10)
+    pool.add_cylinder_or_cone((-0.34, 0.125, 0.28), (-0.34, 0.145, 0.28), 0.18, 0.17, lily_pad, lily_pad, sectors=12, rings=1)
+    for bx, by, bz, br in [(0.36, 0.15, -0.22, 0.055), (0.45, 0.17, -0.14, 0.040)]:
+        pool.add_ellipsoid((bx, by, bz), (br, br, br), ripple_foam, water_top, rings=6, sectors=8)
+
+    buf5 = BinaryBufferWriter()
+    prim5 = pack_mesh_to_primitive(pool, buf5, 0)
+    write_glb(
+        out_dir / "prop_water_pool_placeholder.glb",
+        {
+            "asset": {"version": "2.0", "generator": "pet_gloopie procedural glb builder"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "WaterPoolBasin", "mesh": 0}],
+            "meshes": [{"primitives": [prim5]}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0.08, "roughnessFactor": 0.16}}],
+            "buffers": [{"byteLength": len(buf5.data)}],
+            "bufferViews": buf5.buffer_views,
+            "accessors": buf5.accessors,
+        },
+        bytes(buf5.data),
     )
 
 

@@ -248,16 +248,33 @@ object PetGameEngine {
                 mood = (mood + 14f).coerceIn(MIN_STAT, MAX_STAT)
                 xpGain = 18
                 durationSec = 2.8f
-                bubble = "Sweet Pal Cake!"
+                bubble = "Freshly baked Bread! +30 Hunger"
             }
 
             PetInteraction.BED -> {
-                isSleeping = true
-                energy = (energy + 25f).coerceIn(MIN_STAT, MAX_STAT)
-                triggeredState = PetActionState.SLEEP
-                durationSec = 3.5f
-                xpGain = 12
-                bubble = "Cozy Straw Bed Nap..."
+                if (isSleeping) {
+                    isSleeping = false
+                    triggeredState = PetActionState.WAVE
+                    durationSec = 1.8f
+                    xpGain = 8
+                    bubble = "Woke up refreshed!"
+                } else {
+                    isSleeping = true
+                    energy = (energy + 25f).coerceIn(MIN_STAT, MAX_STAT)
+                    triggeredState = PetActionState.SLEEP
+                    durationSec = 3.5f
+                    xpGain = 12
+                    bubble = "Cozy Straw Bed Nap..."
+                }
+            }
+
+            PetInteraction.PICK_UP -> {
+                isSleeping = false
+                triggeredState = PetActionState.PICKED_UP
+                affection = (affection + 4f).coerceIn(MIN_STAT, MAX_STAT)
+                xpGain = 8
+                durationSec = 2.5f
+                bubble = "Picked up Gloopie!"
             }
 
             PetInteraction.INKJET, PetInteraction.JUMP, PetInteraction.BONK -> {

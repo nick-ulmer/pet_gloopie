@@ -100,6 +100,7 @@ enum class PetActionState(
     PLAY("Play / Dance", false),
     WAVE("Wave / Greet", false),
     SPLASH("Aqua Splash", false),
+    PICKED_UP("Picked Up", true),
 }
 
 /**
@@ -129,7 +130,7 @@ enum class CameraNavMode(
     val shortBadge: String,
 ) {
     ORBIT("Orbit & Pan Camera", "Orbit"),
-    FIRST_PERSON("First-Person Hands", "1P POV"),
+    FIRST_PERSON("First-Person Hands", "1P"),
     THIRD_PERSON("Gray Buddy Avatar", "3P"),
 }
 
@@ -169,15 +170,35 @@ enum class PetInteraction(
 ) {
     PET("Pet", PetActionState.HAPPY, null),
     FEED("Berry", PetActionState.EAT, "placeholders/prop_berry_placeholder.glb"),
-    CAKE("Cake", PetActionState.EAT, "props/cake_set.glb"),
+    CAKE("Bread", PetActionState.EAT, "props/cake_set.glb"),
     PLAY("Sphere", PetActionState.PLAY, "placeholders/prop_ball_placeholder.glb"),
     NAP("Cushion", PetActionState.SLEEP, "placeholders/prop_cushion_placeholder.glb", AnimationSequencePreset.SLEEP_CYCLE),
     BED("Straw Bed", PetActionState.SLEEP, "props/pal_bed_primitive.glb", AnimationSequencePreset.SLEEP_CYCLE),
     WAVE("Wave", PetActionState.WAVE, null),
-    SPLASH("Splash", PetActionState.SPLASH, "placeholders/prop_sponge_placeholder.glb"),
+    SPLASH("Pool", PetActionState.SPLASH, "placeholders/prop_sponge_placeholder.glb"),
+    PICK_UP("Pick Up", PetActionState.PICKED_UP, null),
     INKJET("InkJet", PetActionState.SPLASH, null, AnimationSequencePreset.INKJET_COMBO),
     JUMP("Hop!", PetActionState.PLAY, null, AnimationSequencePreset.JUMP_HOP),
     BONK("Bonk", PetActionState.HAPPY, null),
+}
+
+/**
+ * Physical interactive items placed around the island that the player can pick up and carry
+ * to Gloopie in 1P, 3P, or Orbit mode.
+ */
+enum class WorldItemKind(
+    val id: String,
+    val displayName: String,
+    val assetPath: String,
+    val interaction: PetInteraction,
+    val homeX: Float,
+    val homeZ: Float,
+    val targetExtentM: Float,
+) {
+    BERRY("item_berry", "Pal Berry", "props/berry_red.glb", PetInteraction.FEED, 2.05f, -1.48f, 0.30f),
+    BREAD("item_bread", "Bread", "props/cake_set.glb", PetInteraction.CAKE, 2.52f, -0.82f, 0.40f),
+    SPHERE("item_sphere", "Pal Sphere", "props/pal_sphere.glb", PetInteraction.PLAY, -1.90f, 1.65f, 0.25f),
+    SPONGE("item_sponge", "Bath Sponge", "placeholders/prop_sponge_placeholder.glb", PetInteraction.SPLASH, 1.02f, 2.18f, 0.28f),
 }
 
 /**
@@ -304,9 +325,24 @@ data class RecordedFrameSample(
     val propZ: Float,
     val propYawDeg: Float,
     val propClipTimeSec: Float,
-    val cameraEye: FloatArray,
-    val cameraCenter: FloatArray,
-    val cameraUp: FloatArray,
+    val cameraEye: FloatArray = floatArrayOf(0f, 1.25f, 3.3f),
+    val cameraCenter: FloatArray = floatArrayOf(0f, 0.56f, 0f),
+    val cameraUp: FloatArray = floatArrayOf(0f, 1f, 0f),
+    val hideBrows: Boolean = false,
+    val palScaleMultiplier: Float = 1.0f,
+    val morphWeights: List<Float> = emptyList(),
+    val rawPalMatrix: FloatArray? = null,
+    val fpHandsMatrix: FloatArray? = null,
+    val buddyAvatarMatrix: FloatArray? = null,
+    val heldItemAssetPath: String? = null,
+    val heldItemMatrix: FloatArray? = null,
+    val cameraFovDeg: Double = 42.0,
+)
+
+/** Timestamped SFX cue recorded during Pass 1 so Pass 2 mixes matching audio. */
+data class RecordedAudioCue(
+    val timeSec: Float,
+    val assetPath: String,
 )
 
 /** Full timeline captured during Pass 1 video recording for deterministic Pass 2 MP4 render. */
@@ -316,6 +352,8 @@ data class RecordedTimeline(
     val timeOfDayMode: TimeOfDayMode,
     val durationSec: Float,
     val samples: List<RecordedFrameSample>,
+    val audioCues: List<RecordedAudioCue> = emptyList(),
+    val showGrid: Boolean = false,
 )
 
 /** Metadata for a portrait MP4 video clip recorded from the live 3D surface. */

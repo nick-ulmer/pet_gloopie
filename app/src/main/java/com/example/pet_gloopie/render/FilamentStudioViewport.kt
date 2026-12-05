@@ -28,6 +28,7 @@ import com.example.pet_gloopie.model.ModelDiagnostics
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PlaybackConfig
+import com.example.pet_gloopie.model.RecordedFrameSample
 import com.example.pet_gloopie.model.ShaderVisualMode
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -66,21 +67,25 @@ fun FilamentStudioViewport(
     playbackConfig: PlaybackConfig,
     shaderMode: ShaderVisualMode,
     lightingProfile: SceneLightingProfile,
+    isTimelineRecording: Boolean = false,
     onSurfaceReady: (SurfaceView?) -> Unit,
     onModelLoaded: (ModelDiagnostics, List<String>, List<Float>) -> Unit,
     onModelLoadError: (String, String) -> Unit,
     onTapPal: () -> Unit,
     onNonLoopClipFinished: () -> Unit = {},
+    onRecordFrameSample: (RecordedFrameSample) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val assetCatalog = remember(context) { AssetCatalog(context) }
 
     val latestPlayback by rememberUpdatedState(playbackConfig)
+    val latestIsRecording by rememberUpdatedState(isTimelineRecording)
     val latestOnTapPal by rememberUpdatedState(onTapPal)
     val latestOnModelLoaded by rememberUpdatedState(onModelLoaded)
     val latestOnModelError by rememberUpdatedState(onModelLoadError)
     val latestOnClipFinished by rememberUpdatedState(onNonLoopClipFinished)
+    val latestOnRecordSample by rememberUpdatedState(onRecordFrameSample)
 
     val holderState = remember { mutableStateOf<StudioViewerHolder?>(null) }
 
@@ -152,6 +157,7 @@ fun FilamentStudioViewport(
             surfaceView = surfaceView,
             engine = engine,
             modelViewer = modelViewer,
+            manipulator = manipulator,
             lightRig = lightRig,
             shaderLib = shaderLib,
             extraMatProvider = extraMatProvider,
@@ -207,11 +213,15 @@ fun FilamentStudioViewport(
                 }
                 lastFrameNanos = frameTimeNanos
 
-                holder.tickAnimationAndTransform(
+                val sample = holder.tickAnimationAndTransform(
                     cfg = latestPlayback,
                     dtSec = dtSec,
+                    captureSample = latestIsRecording,
                     onNonLoopFinished = { latestOnClipFinished() },
                 )
+                if (sample != null) {
+                    latestOnRecordSample(sample)
+                }
                 modelViewer.render(frameTimeNanos)
             }
         }
@@ -359,6 +369,7 @@ private class StudioViewerHolder(
     val surfaceView: SurfaceView,
     val engine: Engine,
     val modelViewer: ModelViewer,
+    val manipulator: Manipulator,
     val lightRig: FilamentLightingHelper.SceneRig,
     val shaderLib: FilamentShaderLibrary,
     val extraMatProvider: UbershaderProvider,
@@ -377,6 +388,7 @@ private class StudioViewerHolder(
     private var crossFadeElapsedSec = 0f
     private var turntableAngleDeg = 0f
     private var studioClockSec = 0f
+    private var recordClockSec = 0f
     private var finishedNotifiedForCurrentPlay = false
 
     fun setGridBuffer(buffer: java.nio.Buffer) {
@@ -451,11 +463,17 @@ private class StudioViewerHolder(
     fun tickAnimationAndTransform(
         cfg: PlaybackConfig,
         dtSec: Float,
+        captureSample: Boolean,
         onNonLoopFinished: () -> Unit,
-    ) {
-        if (isDestroyed) return
+    ): RecordedFrameSample? {
+        if (isDestroyed) return null
         studioClockSec += dtSec
-        val asset = modelViewer.asset ?: return
+        if (captureSample) {
+            recordClockSec += dtSec
+        } else {
+            recordClockSec = 0f
+        }
+        val asset = modelViewer.asset ?: return null
         val animator = asset.instance.animator
 
         // 1. Update model yaw/turntable/scale around origin cleanly
@@ -465,74 +483,112 @@ private class StudioViewerHolder(
             turntableAngleDeg = cfg.modelYawDegrees
         }
 
+        val combined = FloatArray(16)
+        val rotScale = FloatArray(16)
+        Matrix.setIdentityM(rotScale, 0)
+        Matrix.rotateM(rotScale, 0, turntableAngleDeg, 0f, 1f, 0f)
+        Matrix.scaleM(rotScale, 0, cfg.modelScaleMultiplier, cfg.modelScaleMultiplier, cfg.modelScaleMultiplier)
+        Matrix.multiplyMM(combined, 0, rotScale, 0, baseTransform, 0)
+
         val tm = engine.transformManager
         val rootInst = tm.getInstance(asset.root)
         if (rootInst != 0) {
-            val combined = FloatArray(16)
-            val rotScale = FloatArray(16)
-            Matrix.setIdentityM(rotScale, 0)
-            Matrix.rotateM(rotScale, 0, turntableAngleDeg, 0f, 1f, 0f)
-            Matrix.scaleM(rotScale, 0, cfg.modelScaleMultiplier, cfg.modelScaleMultiplier, cfg.modelScaleMultiplier)
-            Matrix.multiplyMM(combined, 0, rotScale, 0, baseTransform, 0)
             tm.setTransform(rootInst, combined)
         }
 
-        val (uOff, vOff) = FilamentLightingHelper.resolveEyeExpressionOffset(
+        val effectiveExpr = FilamentLightingHelper.resolveEffectiveEyeExpression(
             actionState = PetActionState.IDLE,
             overrideExpression = cfg.eyeExpression,
             autoBlinkEnabled = cfg.autoBlinkEnabled,
             clockSec = studioClockSec,
         )
-        shaderLib.updateEyeAtlasOffset(uOff, vOff)
+        val showBrows = FilamentLightingHelper.shouldShowBrows(effectiveExpr)
+        shaderLib.updateEyeAtlasOffset(effectiveExpr.uOffset, effectiveExpr.vOffset)
+        shaderLib.updateBrowVisibility(showBrows)
 
         // 2. Drive Animator with smooth crossfade blending
         val count = animator.animationCount
-        if (count <= 0) return
-
-        val safeIndex = cfg.selectedClipIndex.coerceIn(0, count - 1)
-        if (safeIndex != currentClipIndex) {
-            previousClipIndex = currentClipIndex
-            previousClipTimeSec = currentClipTimeSec
-            currentClipIndex = safeIndex
-            currentClipTimeSec = 0f
-            crossFadeElapsedSec = 0f
-            finishedNotifiedForCurrentPlay = false
-        }
-
-        val duration = animator.getAnimationDuration(currentClipIndex).coerceAtLeast(0.05f)
-        val scrub = cfg.manualNormalizedTime
-        if (scrub != null) {
-            currentClipTimeSec = scrub * duration
-            finishedNotifiedForCurrentPlay = false
-        } else if (cfg.isPlaying) {
-            currentClipTimeSec += dtSec * cfg.playbackSpeed
-            if (cfg.loopEnabled) {
-                currentClipTimeSec %= duration
+        var crossFadeAlpha = 1.0f
+        if (count > 0) {
+            val safeIndex = cfg.selectedClipIndex.coerceIn(0, count - 1)
+            if (safeIndex != currentClipIndex) {
+                previousClipIndex = currentClipIndex
+                previousClipTimeSec = currentClipTimeSec
+                currentClipIndex = safeIndex
+                currentClipTimeSec = 0f
+                crossFadeElapsedSec = 0f
                 finishedNotifiedForCurrentPlay = false
-            } else if (currentClipTimeSec >= duration) {
-                currentClipTimeSec = duration
-                if (!finishedNotifiedForCurrentPlay) {
-                    finishedNotifiedForCurrentPlay = true
-                    onNonLoopFinished()
+            }
+
+            val duration = animator.getAnimationDuration(currentClipIndex).coerceAtLeast(0.05f)
+            val scrub = cfg.manualNormalizedTime
+            if (scrub != null) {
+                currentClipTimeSec = scrub * duration
+                finishedNotifiedForCurrentPlay = false
+            } else if (cfg.isPlaying) {
+                currentClipTimeSec += dtSec * cfg.playbackSpeed
+                if (cfg.loopEnabled) {
+                    currentClipTimeSec %= duration
+                    finishedNotifiedForCurrentPlay = false
+                } else if (currentClipTimeSec >= duration) {
+                    currentClipTimeSec = duration
+                    if (!finishedNotifiedForCurrentPlay) {
+                        finishedNotifiedForCurrentPlay = true
+                        onNonLoopFinished()
+                    }
                 }
             }
-        }
 
-        animator.applyAnimation(currentClipIndex, currentClipTimeSec)
+            animator.applyAnimation(currentClipIndex, currentClipTimeSec)
 
-        if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f) {
-            crossFadeElapsedSec += dtSec
-            if (crossFadeElapsedSec < cfg.crossFadeDurationSec) {
-                // Filament applyCrossFade: alpha = 1.0 preserves current animation, 0.0 shows previous
-                val alpha = (crossFadeElapsedSec / cfg.crossFadeDurationSec).coerceIn(0f, 1f)
-                animator.applyCrossFade(previousClipIndex, previousClipTimeSec, alpha)
-            } else {
-                previousClipIndex = -1
+            if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f) {
+                crossFadeElapsedSec += dtSec
+                if (crossFadeElapsedSec < cfg.crossFadeDurationSec) {
+                    // Filament applyCrossFade: alpha = 1.0 preserves current animation, 0.0 shows previous
+                    crossFadeAlpha = (crossFadeElapsedSec / cfg.crossFadeDurationSec).coerceIn(0f, 1f)
+                    animator.applyCrossFade(previousClipIndex, previousClipTimeSec, crossFadeAlpha)
+                } else {
+                    previousClipIndex = -1
+                }
             }
+
+            animator.updateBoneMatrices()
+            FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
         }
 
-        animator.updateBoneMatrices()
-        FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
+        if (!captureSample) return null
+        val eye = DoubleArray(3)
+        val center = DoubleArray(3)
+        val up = DoubleArray(3)
+        manipulator.getLookAt(eye, center, up)
+        return RecordedFrameSample(
+            timeSec = recordClockSec,
+            palX = 0f,
+            palY = 0f,
+            palZ = 0f,
+            palYawDeg = turntableAngleDeg,
+            clipIndex = currentClipIndex,
+            clipTimeSec = currentClipTimeSec,
+            prevClipIndex = previousClipIndex,
+            prevClipTimeSec = previousClipTimeSec,
+            crossFadeAlpha = crossFadeAlpha,
+            eyeUOffset = effectiveExpr.uOffset,
+            eyeVOffset = effectiveExpr.vOffset,
+            propAssetPath = null,
+            propX = 0f,
+            propY = 0f,
+            propZ = 0f,
+            propYawDeg = 0f,
+            propClipTimeSec = 0f,
+            cameraEye = floatArrayOf(eye[0].toFloat(), eye[1].toFloat(), eye[2].toFloat()),
+            cameraCenter = floatArrayOf(center[0].toFloat(), center[1].toFloat(), center[2].toFloat()),
+            cameraUp = floatArrayOf(up[0].toFloat(), up[1].toFloat(), up[2].toFloat()),
+            hideBrows = !showBrows,
+            palScaleMultiplier = cfg.modelScaleMultiplier,
+            morphWeights = cfg.morphWeights.toList(),
+            rawPalMatrix = combined.copyOf(),
+            cameraFovDeg = 45.0,
+        )
     }
 }
 

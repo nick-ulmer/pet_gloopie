@@ -1,10 +1,15 @@
 package com.example.pet_gloopie
 
 import com.example.pet_gloopie.game.PetGameEngine
+import com.example.pet_gloopie.model.PalEyeExpression
 import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PetInteraction
 import com.example.pet_gloopie.model.PetStats
+import com.example.pet_gloopie.model.RecordedAudioCue
 import com.example.pet_gloopie.model.TimeOfDayMode
+import com.example.pet_gloopie.render.FilamentLightingHelper
+import com.example.pet_gloopie.render.WavAudioMixer
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,5 +93,55 @@ class PetGameEngineTest {
         val splashResult = PetGameEngine.performInteraction(dirty, PetInteraction.SPLASH, t0)
         assertEquals(PetActionState.SPLASH, splashResult.triggeredAction)
         assertTrue(splashResult.updatedStats.cleanliness > 50f)
+    }
+
+    @Test
+    fun lashMaskingMatchesUserRulesAndPickUpUsesTearyEyes() {
+        assertFalse(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.HAPPY))
+        assertFalse(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.WINK))
+        assertFalse(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.DIZZY))
+
+        assertTrue(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.SLEEPY))
+        assertTrue(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.TEARY))
+        assertTrue(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.NORMAL))
+        assertTrue(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.CALM))
+        assertTrue(FilamentLightingHelper.shouldShowBrows(PalEyeExpression.FIERCE))
+
+        assertEquals(
+            PalEyeExpression.TEARY,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.PICKED_UP,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = true,
+                clockSec = 1.0f,
+            ),
+        )
+        assertEquals("Bread", PetInteraction.CAKE.label)
+    }
+
+    @Test
+    fun wavAudioMixerParsesResamplesAndMixesTimedSfx() {
+        val wavFile = listOf(
+            File("src/main/assets/placeholders/sfx_eat.wav"),
+            File("app/src/main/assets/placeholders/sfx_eat.wav"),
+        ).firstOrNull { it.isFile } ?: return
+
+        val pcm = WavAudioMixer.mixCuesToPcm16Le(
+            durationSec = 1.0f,
+            cues = listOf(RecordedAudioCue(0.25f, "placeholders/sfx_eat.wav")),
+        ) { wavFile.readBytes() }
+
+        assertEquals(WavAudioMixer.TARGET_SAMPLE_RATE * 2, pcm.size)
+        // Before 0.25s cue should remain silent; right after 0.25s should contain non-zero signal
+        var earlyNonZero = 0
+        var cueNonZero = 0
+        for (sIdx in 0 until 8000) {
+            if (pcm[sIdx * 2] != 0.toByte() || pcm[sIdx * 2 + 1] != 0.toByte()) earlyNonZero++
+        }
+        for (sIdx in 12500 until 20000) {
+            if (pcm[sIdx * 2] != 0.toByte() || pcm[sIdx * 2 + 1] != 0.toByte()) cueNonZero++
+        }
+        assertEquals(0, earlyNonZero)
+        assertTrue("Expected mixed WAV samples after cue timestamp", cueNonZero > 500)
     }
 }

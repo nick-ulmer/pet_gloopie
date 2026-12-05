@@ -39,7 +39,11 @@ class SoundAndHapticsManager(
         .build()
 
     private val soundIdsByCue = mutableMapOf<String, List<Int>>()
+    private val assetPathBySoundId = mutableMapOf<Int, String>()
     private val readySoundIds = mutableSetOf<Int>()
+
+    /** Optional hook notified with resolved `.wav`/audio asset path whenever an unmuted cue plays. */
+    var onSoundTriggeredForRecording: ((String) -> Unit)? = null
 
     init {
         soundPool.setOnLoadCompleteListener { _, sampleId, status ->
@@ -51,7 +55,10 @@ class SoundAndHapticsManager(
         }
 
         val loadedIdByAssetPath = mutableMapOf<String, Int>()
-        val cues = listOf("pet", "eat", "play", "nap", "wave", "splash", "levelup")
+        val cues = listOf(
+            "pet", "eat", "cake", "play", "nap", "bed", "wave",
+            "splash", "inkjet", "jump", "bonk", "pickup", "putdown", "levelup",
+        )
         for (cue in cues) {
             val paths = assetCatalog.resolveSoundAssetPaths(cue)
             val ids = mutableListOf<Int>()
@@ -65,6 +72,7 @@ class SoundAndHapticsManager(
                     context.assets.openFd(assetPath).use { afd ->
                         val loadedId = soundPool.load(afd, 1)
                         loadedIdByAssetPath[assetPath] = loadedId
+                        assetPathBySoundId[loadedId] = assetPath
                         ids.add(loadedId)
                     }
                 }
@@ -86,6 +94,7 @@ class SoundAndHapticsManager(
             PetInteraction.BED -> "bed"
             PetInteraction.WAVE -> "wave"
             PetInteraction.SPLASH -> "splash"
+            PetInteraction.PICK_UP -> "pickup"
             PetInteraction.INKJET -> "inkjet"
             PetInteraction.JUMP -> "jump"
             PetInteraction.BONK -> "bonk"
@@ -135,6 +144,9 @@ class SoundAndHapticsManager(
         if (readyChoices.isEmpty()) return
         val chosenId = readyChoices[Random.nextInt(readyChoices.size)]
         soundPool.play(chosenId, volume, volume, 1, 0, rate)
+        assetPathBySoundId[chosenId]?.let { path ->
+            onSoundTriggeredForRecording?.invoke(path)
+        }
     }
 
     fun triggerHaptic(light: Boolean = true) {

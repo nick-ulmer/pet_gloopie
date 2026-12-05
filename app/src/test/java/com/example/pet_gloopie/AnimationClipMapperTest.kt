@@ -79,8 +79,9 @@ class AnimationClipMapperTest {
     @Test
     fun mapsPalworldOctopusGirlUnrealClipNames() {
         val unrealNames = listOf(
+            "AS_OctopusGirl_Rest02",
             "AS_OctopusGirl_Idle",
-            "AS_OctopusGirl_Transport",
+            "AS_OctopusGirl_Walk",
             "AS_OctopusGirl_SleepStart",
             "AS_OctopusGirl_SleepLoop",
             "AS_OctopusGirl_SleepEnd",
@@ -89,18 +90,21 @@ class AnimationClipMapperTest {
             "AS_OctopusGirl_FishingCaught",
             "AS_OctopusGirl_Encount",
             "AS_OctopusGirl_Watering",
+            "AS_OctopusGirl_CommonWork",
         )
         val catalog = AnimationClipMapper.buildClipCatalog(unrealNames, List(unrealNames.size) { 1.8f })
 
-        assertEquals(0, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.IDLE))
-        assertEquals(1, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WALK))
-        assertEquals(3, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SLEEP))
-        assertEquals(5, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.HAPPY))
-        assertEquals(6, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT))
-        assertEquals(7, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.PLAY))
-        assertEquals(8, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WAVE))
-        assertEquals(9, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SPLASH))
+        assertEquals(1, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.IDLE))
+        assertEquals(2, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WALK))
+        assertEquals(4, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SLEEP))
+        assertEquals(6, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.HAPPY))
+        assertEquals(7, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.EAT))
+        assertEquals(8, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.PICKED_UP))
+        assertEquals(9, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.WAVE))
+        assertEquals(10, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.SPLASH))
+        assertEquals(11, AnimationClipMapper.resolveClipIndexForState(catalog, PetActionState.PLAY))
         assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_SleepLoop"))
+        assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_FishingCaught"))
         assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_SleepStart"))
         assertFalse(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_SleepEnd"))
         assertTrue(AnimationClipMapper.shouldLoopByDefault("AS_OctopusGirl_Transport"))

@@ -34,23 +34,26 @@ object AnimationClipMapper {
             "eat", "feed", "munch", "snack", "chomp", "drink", "hungry", "bite"
         ),
         PetActionState.SLEEP to listOf(
-            "sleeploop", "sleep_loop", "spa", "sleep", "nap", "curl", "slumber", "doze", "lie",
-            "tired", "sleepy", "rest"
+            "sleeploop", "sleep_loop", "sleep", "nap", "curl", "sleepy", "spa", "slumber", "doze",
+            "lie", "tired", "rest"
         ),
         PetActionState.HAPPY to listOf(
             "petting", "pet", "happy", "joy", "jump", "cheer", "celebrate", "love", "heart",
             "excited", "handiwork"
         ),
         PetActionState.PLAY to listOf(
-            "play", "dance", "fishingcaught", "jumploop", "commonwork", "spin", "bounce", "twirl",
+            "play", "dance", "jumploop", "commonwork", "spin", "bounce", "twirl",
             "fun", "ball", "nearskill", "gunner"
         ),
         PetActionState.WAVE to listOf(
             "wave", "encount", "greet", "hello", "hi", "emote", "nod", "bow"
         ),
         PetActionState.SPLASH to listOf(
-            "watering", "splash", "inkjet_loop", "inkjet", "attack", "skill", "burst", "bubble",
-            "water", "aqua", "cast", "far", "farskill", "damage"
+            "watering", "spa", "splash", "inkjet_loop", "inkjet", "attack", "skill", "burst",
+            "bubble", "water", "aqua", "cast", "far", "farskill", "damage"
+        ),
+        PetActionState.PICKED_UP to listOf(
+            "fishingcaught", "carrying_start", "carrying", "transport"
         ),
     )
 
@@ -59,7 +62,8 @@ object AnimationClipMapper {
      */
     private val loopKeywords = listOf(
         "idle", "walk", "run", "jog", "swim", "sleep", "nap", "curl", "sleepy", "spa",
-        "drift", "breath", "hover", "float", "loop", "wait", "stand", "commonwork", "transport"
+        "drift", "breath", "hover", "float", "loop", "wait", "stand", "commonwork",
+        "transport", "fishingcaught", "carrying"
     )
 
     private val nonLoopSuffixTokens = listOf("start", "end")
@@ -107,8 +111,8 @@ object AnimationClipMapper {
         var bestScore = 0
         for ((tokenOrder, token) in tokens.withIndex()) {
             if (normalized.contains(token)) {
-                val priorityWeight = (25 - tokenOrder).coerceAtLeast(1) * 5
-                val lengthBonus = token.length * 8
+                val priorityWeight = (25 - tokenOrder).coerceAtLeast(1) * 20
+                val lengthBonus = token.length * 4
                 val exactBonus = if (normalized == token) 60 else 0
                 bestScore = maxOf(bestScore, priorityWeight + lengthBonus + exactBonus)
             }
@@ -168,6 +172,7 @@ object AnimationClipMapper {
             PetActionState.SLEEP -> listOf(PetActionState.IDLE)
             PetActionState.WALK -> listOf(PetActionState.IDLE)
             PetActionState.IDLE -> listOf(PetActionState.WALK)
+            PetActionState.PICKED_UP -> listOf(PetActionState.IDLE)
         }
 
         for (candidate in fallbacks) {
