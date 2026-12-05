@@ -20,7 +20,9 @@ class WorldNavigationController {
     companion object {
         const val ISLAND_MOVE_RADIUS = 6.8f
         const val PAL_WALK_SPEED_MPS = 1.65f
-        const val PLAYER_WALK_SPEED_MPS = 2.60f
+        const val BASE_PLAYER_WALK_SPEED_MPS = 1.15f
+        const val BASE_LOOK_YAW_RAD_PER_PX = 0.0018f
+        const val BASE_LOOK_PITCH_RAD_PER_PX = 0.0014f
 
         /**
          * Interactive hotspots positioned symmetrically around the island plazas matching the
@@ -45,6 +47,13 @@ class WorldNavigationController {
     // Continuous virtual joystick input from UI (x = strafe, y = forward in [-1..1])
     var moveInputX: Float = 0f
     var moveInputY: Float = 0f
+
+    // Adjustable user sensitivity scales (1.0f = comfortable default)
+    var moveSpeedScale: Float = 1.0f
+    var lookSensitivityScale: Float = 1.0f
+
+    // Tap handler registered by active PetWorld surface for multi-touch 1P/3P overlay taps
+    var onSurfaceTap: ((Float, Float) -> Unit)? = null
 
     // --- Gloopie Locomotion State (Waypoint-driven, zero endless circles) ---
     var palX: Float = 0f
@@ -83,8 +92,9 @@ class WorldNavigationController {
     }
 
     fun applyLookDrag(deltaXPx: Float, deltaYPx: Float) {
-        playerYawRad -= deltaXPx * 0.0045f
-        lookPitchRad = (lookPitchRad - deltaYPx * 0.0038f).coerceIn(-0.68f, 0.55f)
+        val sens = lookSensitivityScale.coerceIn(0.2f, 2.5f)
+        playerYawRad -= deltaXPx * BASE_LOOK_YAW_RAD_PER_PX * sens
+        lookPitchRad = (lookPitchRad - deltaYPx * BASE_LOOK_PITCH_RAD_PER_PX * sens).coerceIn(-0.68f, 0.55f)
     }
 
     fun resetVisitorPosition() {
@@ -112,8 +122,9 @@ class WorldNavigationController {
                 val rightX = -cos(playerYawRad)
                 val rightZ = sin(playerYawRad)
 
-                val vx = (fwdX * moveInputY + rightX * moveInputX) * PLAYER_WALK_SPEED_MPS * dtSec
-                val vz = (fwdZ * moveInputY + rightZ * moveInputX) * PLAYER_WALK_SPEED_MPS * dtSec
+                val speed = BASE_PLAYER_WALK_SPEED_MPS * moveSpeedScale.coerceIn(0.25f, 2.5f)
+                val vx = (fwdX * moveInputY + rightX * moveInputX) * speed * dtSec
+                val vz = (fwdZ * moveInputY + rightZ * moveInputX) * speed * dtSec
                 val nextX = playerX + vx
                 val nextZ = playerZ + vz
                 val dist = hypot(nextX, nextZ)

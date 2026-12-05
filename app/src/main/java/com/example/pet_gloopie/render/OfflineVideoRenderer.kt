@@ -295,7 +295,7 @@ class OfflineVideoRenderer(
                 if (inIdx >= 0) {
                     val img = videoCodec.getInputImage(inIdx)
                     if (img != null) {
-                        writeRgbaFlippedToYuv420(rgbaArray, VIDEO_WIDTH, VIDEO_HEIGHT, img)
+                        writeRgbaToYuv420(rgbaArray, VIDEO_WIDTH, VIDEO_HEIGHT, img)
                         videoCodec.queueInputBuffer(
                             inIdx,
                             0,
@@ -415,10 +415,10 @@ class OfflineVideoRenderer(
     }
 
     /**
-     * Converts OpenGL bottom-up RGBA pixels to planar/semi-planar YUV420 directly inside an
-     * Android `MediaCodec` input `Image`, respecting hardware `rowStride` & `pixelStride`.
+     * Converts Filament `readPixels` RGBA buffer directly (already top-down on Android) into
+     * planar/semi-planar YUV420 directly inside a `MediaCodec` input `Image`.
      */
-    private fun writeRgbaFlippedToYuv420(
+    private fun writeRgbaToYuv420(
         rgba: ByteArray,
         width: Int,
         height: Int,
@@ -437,7 +437,7 @@ class OfflineVideoRenderer(
         vBuf.clear()
 
         for (y in 0 until height) {
-            val srcRow = (height - 1 - y) * width * 4
+            val srcRow = y * width * 4
             val yRowOffset = y * yRowStride
             val uvRowOffset = (y shr 1) * uvRowStride
 

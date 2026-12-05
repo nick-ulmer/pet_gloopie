@@ -74,6 +74,8 @@ data class GloopieUiState(
     val isRenderingVideo: Boolean = false,
     val videoRenderProgress: Float = 0f,
     val cameraNavMode: CameraNavMode = CameraNavMode.ORBIT,
+    val walkSpeedScale: Float = 1.0f,
+    val lookSensitivityScale: Float = 1.0f,
     val cameraResetNonce: Int = 0,
     val activeSequenceQueue: List<Pair<Int, Boolean>> = emptyList(),
     val statusToast: String? = null,
@@ -174,6 +176,8 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
             val now = System.currentTimeMillis()
             val syncedStats = PetGameEngine.applyElapsedTime(saved.petStats, now).copy(isSleeping = false)
             preferencesRepo.savePetStats(syncedStats)
+            navController.moveSpeedScale = saved.walkSpeedScale
+            navController.lookSensitivityScale = saved.lookSensitivityScale
 
             val initialAction = PetActionState.IDLE
             _uiState.update { state ->
@@ -199,6 +203,8 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     shaderMode = ShaderVisualMode.PBR_NATIVE,
                     timeOfDayMode = saved.timeOfDayMode,
                     soundMuted = saved.soundMuted,
+                    walkSpeedScale = saved.walkSpeedScale,
+                    lookSensitivityScale = saved.lookSensitivityScale,
                     lightingProfile = PetGameEngine.resolveLighting(saved.timeOfDayMode),
                     petStats = syncedStats,
                     currentActionState = initialAction,
@@ -308,6 +314,20 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 CameraNavMode.THIRD_PERSON -> "3P Buddy: Walk around the island with your gray companion!"
             }
         )
+    }
+
+    fun setWalkSpeedScale(scale: Float) {
+        val clamped = scale.coerceIn(0.30f, 2.0f)
+        navController.moveSpeedScale = clamped
+        _uiState.update { it.copy(walkSpeedScale = clamped) }
+        viewModelScope.launch { preferencesRepo.saveWalkSpeedScale(clamped) }
+    }
+
+    fun setLookSensitivityScale(scale: Float) {
+        val clamped = scale.coerceIn(0.25f, 2.0f)
+        navController.lookSensitivityScale = clamped
+        _uiState.update { it.copy(lookSensitivityScale = clamped) }
+        viewModelScope.launch { preferencesRepo.saveLookSensitivityScale(clamped) }
     }
 
     fun resetCamera() {

@@ -37,6 +37,8 @@ data class PersistedAppState(
     val shaderMode: ShaderVisualMode = ShaderVisualMode.PBR_NATIVE,
     val timeOfDayMode: TimeOfDayMode = TimeOfDayMode.AUTO_SYSTEM,
     val soundMuted: Boolean = false,
+    val walkSpeedScale: Float = 1.0f,
+    val lookSensitivityScale: Float = 1.0f,
     val petStats: PetStats = PetStats(),
     val clipOverridesByPal: Map<String, Map<PetActionState, String>> = emptyMap(),
 )
@@ -54,6 +56,8 @@ class PetPreferencesRepository(private val context: Context) {
         val SHADER_MODE = stringPreferencesKey("shader_mode")
         val TIME_OF_DAY_MODE = stringPreferencesKey("time_of_day_mode")
         val SOUND_MUTED = booleanPreferencesKey("sound_muted")
+        val WALK_SPEED_SCALE = floatPreferencesKey("walk_speed_scale")
+        val LOOK_SENSITIVITY_SCALE = floatPreferencesKey("look_sensitivity_scale")
         val STAT_HUNGER = floatPreferencesKey("stat_hunger")
         val STAT_MOOD = floatPreferencesKey("stat_mood")
         val STAT_ENERGY = floatPreferencesKey("stat_energy")
@@ -88,6 +92,8 @@ class PetPreferencesRepository(private val context: Context) {
             shaderMode = parseEnum(prefs[Keys.SHADER_MODE], ShaderVisualMode.PBR_NATIVE),
             timeOfDayMode = parseEnum(prefs[Keys.TIME_OF_DAY_MODE], TimeOfDayMode.AUTO_SYSTEM),
             soundMuted = prefs[Keys.SOUND_MUTED] ?: false,
+            walkSpeedScale = prefs[Keys.WALK_SPEED_SCALE] ?: 1.0f,
+            lookSensitivityScale = prefs[Keys.LOOK_SENSITIVITY_SCALE] ?: 1.0f,
             petStats = stats,
             clipOverridesByPal = decodeClipOverrides(prefs[Keys.CLIP_OVERRIDES_JSON]),
         )
@@ -115,6 +121,14 @@ class PetPreferencesRepository(private val context: Context) {
 
     suspend fun saveSoundMuted(muted: Boolean) {
         context.petDataStore.edit { it[Keys.SOUND_MUTED] = muted }
+    }
+
+    suspend fun saveWalkSpeedScale(scale: Float) {
+        context.petDataStore.edit { it[Keys.WALK_SPEED_SCALE] = scale }
+    }
+
+    suspend fun saveLookSensitivityScale(scale: Float) {
+        context.petDataStore.edit { it[Keys.LOOK_SENSITIVITY_SCALE] = scale }
     }
 
     suspend fun savePetStats(stats: PetStats) {
