@@ -208,17 +208,22 @@ class WorldNavigationController {
                 pendingArrivalAction = null
                 action?.invoke()
             } else {
-                val stepDist = (PAL_WALK_SPEED_MPS * dtSec).coerceAtMost(dist)
+                val targetYaw = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                desiredPalYawDeg = targetYaw
+                val yawDiff = ((targetYaw - palYawDeg + 540f) % 360f) - 180f
+                // Turn cleanly toward travel heading before striding at full speed (prevents sideways crab-walking)
+                val alignFactor = cos(Math.toRadians(kotlin.math.abs(yawDiff).coerceAtMost(90f).toDouble())).toFloat().coerceIn(0.16f, 1.0f)
+                val stepDist = (PAL_WALK_SPEED_MPS * alignFactor * dtSec).coerceAtMost(dist)
                 palX += (dx / dist) * stepDist
                 palZ += (dz / dist) * stepDist
-                desiredPalYawDeg = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
             }
         }
 
-        // Smooth angular turn interpolation (never instant 1-frame snapping)
+        // Smooth angular turn interpolation (brisk during active walks, gentle on idle turns)
         desiredPalYawDeg?.let { targetYaw ->
             val diff = ((targetYaw - palYawDeg + 540f) % 360f) - 180f
-            val maxStep = 260f * dtSec.coerceAtLeast(0.001f)
+            val turnRateDegPerSec = if (palWalkingToTarget) 360f else 240f
+            val maxStep = turnRateDegPerSec * dtSec.coerceAtLeast(0.001f)
             if (kotlin.math.abs(diff) <= maxStep) {
                 palYawDeg = targetYaw
                 if (!palWalkingToTarget) desiredPalYawDeg = null

@@ -22,14 +22,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.pet_gloopie.animation.PoseAndGlbParser
 import com.example.pet_gloopie.assets.AssetCatalog
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.ModelDiagnostics
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PlaybackConfig
+import com.example.pet_gloopie.model.PoseBoneGroup
 import com.example.pet_gloopie.model.RecordedFrameSample
 import com.example.pet_gloopie.model.ShaderVisualMode
+import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.android.UiHelper
@@ -67,8 +70,14 @@ fun FilamentStudioViewport(
     playbackConfig: PlaybackConfig,
     shaderMode: ShaderVisualMode,
     lightingProfile: SceneLightingProfile,
+    studioRimLight: Boolean = true,
+    activeCustomAnimation: PoseAndGlbParser.ParsedGlbAnimation? = null,
     isTimelineRecording: Boolean = false,
     onSurfaceReady: (SurfaceView?) -> Unit,
+    onFrameSampleProviderReady: ((() -> RecordedFrameSample?)?) -> Unit = {},
+    onPoseGizmoScreenPos: (Pair<Float, Float>?) -> Unit = {},
+    onSelectBoneByTap: (String) -> Unit = {},
+    onDragBoneDelta: (Float, Float) -> Unit = { _, _ -> },
     onModelLoaded: (ModelDiagnostics, List<String>, List<Float>) -> Unit,
     onModelLoadError: (String, String) -> Unit,
     onTapPal: () -> Unit,
@@ -80,7 +89,11 @@ fun FilamentStudioViewport(
     val assetCatalog = remember(context) { AssetCatalog(context) }
 
     val latestPlayback by rememberUpdatedState(playbackConfig)
+    val latestCustomAnim by rememberUpdatedState(activeCustomAnimation)
     val latestIsRecording by rememberUpdatedState(isTimelineRecording)
+    val latestOnPoseGizmo by rememberUpdatedState(onPoseGizmoScreenPos)
+    val latestOnSelectBone by rememberUpdatedState(onSelectBoneByTap)
+    val latestOnDragBone by rememberUpdatedState(onDragBoneDelta)
     val latestOnTapPal by rememberUpdatedState(onTapPal)
     val latestOnModelLoaded by rememberUpdatedState(onModelLoaded)
     val latestOnModelError by rememberUpdatedState(onModelLoadError)
@@ -167,24 +180,86 @@ fun FilamentStudioViewport(
         holderRef = holder
         holderState.value = holder
         onSurfaceReady(surfaceView)
+        onFrameSampleProviderReady {
+            if (holder.isDestroyed) null else holder.captureCurrentSample(latestPlayback, latestCustomAnim)
+        }
 
         var downX = 0f
         var downY = 0f
+        var lastBoneDragX = 0f
+        var lastBoneDragY = 0f
+        var draggingBone = false
         var downTimeMs = 0L
 
         surfaceView.setOnTouchListener { _, event ->
             if (holder.isDestroyed) return@setOnTouchListener false
+            val w = surfaceView.width.coerceAtLeast(1)
+            val h = surfaceView.height.coerceAtLeast(1)
+            val cfg = latestPlayback
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x
                     downY = event.y
+                    lastBoneDragX = event.x
+                    lastBoneDragY = event.y
                     downTimeMs = System.currentTimeMillis()
+                    draggingBone = false
+                    if (cfg.poseModeEnabled && cfg.poseDragToRotate && event.pointerCount == 1) {
+                        val gizmoNorm = holder.lastGizmoNormPos
+                        if (gizmoNorm != null) {
+                            val gx = gizmoNorm.first * w
+                            val gy = gizmoNorm.second * h
+                            if (kotlin.math.hypot(event.x - gx, event.y - gy) <= 135f) {
+                                draggingBone = true
+                            }
+                        }
+                    }
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_MOVE -> {
+                    if (draggingBone && event.pointerCount == 1 && cfg.poseModeEnabled) {
+                        val dx = event.x - lastBoneDragX
+                        val dy = event.y - lastBoneDragY
+                        lastBoneDragX = event.x
+                        lastBoneDragY = event.y
+                        latestOnDragBone(dy * 0.42f, dx * 0.48f)
+                        return@setOnTouchListener true
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    draggingBone = false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (draggingBone) {
+                        draggingBone = false
+                        return@setOnTouchListener true
+                    }
                     val dx = abs(event.x - downX)
                     val dy = abs(event.y - downY)
                     val dt = System.currentTimeMillis() - downTimeMs
                     if (dx < 18f && dy < 18f && dt < 260L) {
+                        if (cfg.poseModeEnabled) {
+                            val asset = modelViewer.asset
+                            if (asset != null) {
+                                val eye = DoubleArray(3); val center = DoubleArray(3); val up = DoubleArray(3)
+                                manipulator.getLookAt(eye, center, up)
+                                val fovDeg = holder.resolveLiveVerticalFovDeg()
+                                val picked = PoseAndGlbParser.findNearestManipulableBone(
+                                    engine = engine,
+                                    asset = asset,
+                                    tapNormX = event.x / w.toFloat(),
+                                    tapNormY = event.y / h.toFloat(),
+                                    cameraEye = eye,
+                                    cameraCenter = center,
+                                    cameraUp = up,
+                                    fovVerticalDeg = fovDeg,
+                                    viewportAspect = w.toDouble() / h.toDouble(),
+                                )
+                                if (picked != null) {
+                                    latestOnSelectBone(picked)
+                                    return@setOnTouchListener true
+                                }
+                            }
+                        }
                         val pickX = event.x.toInt().coerceIn(0, (surfaceView.width - 1).coerceAtLeast(0))
                         val pickY = (surfaceView.height - event.y.toInt()).coerceIn(0, (surfaceView.height - 1).coerceAtLeast(0))
                         modelViewer.view.pick(pickX, pickY, mainHandler) { result ->
@@ -195,7 +270,9 @@ fun FilamentStudioViewport(
                     }
                 }
             }
-            modelViewer.onTouchEvent(event)
+            if (!draggingBone) {
+                modelViewer.onTouchEvent(event)
+            }
             true
         }
 
@@ -215,10 +292,12 @@ fun FilamentStudioViewport(
 
                 val sample = holder.tickAnimationAndTransform(
                     cfg = latestPlayback,
+                    customAnim = latestCustomAnim,
                     dtSec = dtSec,
                     captureSample = latestIsRecording,
                     onNonLoopFinished = { latestOnClipFinished() },
                 )
+                latestOnPoseGizmo(if (latestPlayback.poseModeEnabled) holder.lastGizmoNormPos else null)
                 if (sample != null) {
                     latestOnRecordSample(sample)
                 }
@@ -242,6 +321,8 @@ fun FilamentStudioViewport(
         }
 
         onDispose {
+            onFrameSampleProviderReady(null)
+            onPoseGizmoScreenPos(null)
             onSurfaceReady(null)
             surfaceView.removeOnAttachStateChangeListener(preDetachListener)
             lifecycleOwner.lifecycle.removeObserver(observer)
@@ -252,11 +333,12 @@ fun FilamentStudioViewport(
         }
     }
 
-    // Apply lighting updates whenever TimeOfDayMode changes
-    LaunchedEffect(holderState.value, lightingProfile) {
+    // Apply lighting updates & Studio rim light whenever preferences change
+    LaunchedEffect(holderState.value, lightingProfile, studioRimLight) {
         val holder = holderState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         holder.lightRig.applyProfile(lightingProfile)
+        holder.lightRig.setStudioRimEnabled(studioRimLight)
     }
 
     // Toggle subtle floor reference grid in Studio
@@ -389,7 +471,63 @@ private class StudioViewerHolder(
     private var turntableAngleDeg = 0f
     private var studioClockSec = 0f
     private var recordClockSec = 0f
+    private var customAnimTimeSec = 0f
+    private var lastCustomAnimName: String? = null
     private var finishedNotifiedForCurrentPlay = false
+    private var lastEffectiveBones: Map<String, FloatArray> = emptyMap()
+    private var lastCombinedMatrix: FloatArray = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private var lastEyeU = 0f
+    private var lastEyeV = 0f
+    private var lastShowBrows = true
+
+    @Volatile
+    var lastGizmoNormPos: Pair<Float, Float>? = null
+        private set
+
+    fun resolveLiveVerticalFovDeg(): Double {
+        return runCatching {
+            modelViewer.camera.getFieldOfViewInDegrees(Camera.Fov.VERTICAL).toDouble()
+        }.getOrDefault(45.0).takeIf { it in 10.0..120.0 } ?: 45.0
+    }
+
+    fun captureCurrentSample(
+        cfg: PlaybackConfig,
+        customAnim: PoseAndGlbParser.ParsedGlbAnimation?,
+    ): RecordedFrameSample? {
+        if (isDestroyed || modelViewer.asset == null) return null
+        val eye = DoubleArray(3); val center = DoubleArray(3); val up = DoubleArray(3)
+        manipulator.getLookAt(eye, center, up)
+        return RecordedFrameSample(
+            timeSec = 0f,
+            palX = 0f,
+            palY = 0f,
+            palZ = 0f,
+            palYawDeg = turntableAngleDeg,
+            clipIndex = currentClipIndex,
+            clipTimeSec = currentClipTimeSec,
+            prevClipIndex = previousClipIndex,
+            prevClipTimeSec = previousClipTimeSec,
+            crossFadeAlpha = 1.0f,
+            eyeUOffset = lastEyeU,
+            eyeVOffset = lastEyeV,
+            propAssetPath = null,
+            propX = 0f,
+            propY = 0f,
+            propZ = 0f,
+            propYawDeg = 0f,
+            propClipTimeSec = 0f,
+            cameraEye = floatArrayOf(eye[0].toFloat(), eye[1].toFloat(), eye[2].toFloat()),
+            cameraCenter = floatArrayOf(center[0].toFloat(), center[1].toFloat(), center[2].toFloat()),
+            cameraUp = floatArrayOf(up[0].toFloat(), up[1].toFloat(), up[2].toFloat()),
+            hideBrows = !lastShowBrows,
+            palScaleMultiplier = cfg.modelScaleMultiplier,
+            morphWeights = cfg.morphWeights.toList(),
+            rawPalMatrix = lastCombinedMatrix.copyOf(),
+            cameraFovDeg = resolveLiveVerticalFovDeg(),
+            poseFreezeFrame = cfg.poseModeEnabled,
+            boneRotationsDeg = lastEffectiveBones.mapValues { (_, v) -> v.copyOf() },
+        )
+    }
 
     fun setGridBuffer(buffer: java.nio.Buffer) {
         if (isDestroyed) return
@@ -462,6 +600,7 @@ private class StudioViewerHolder(
 
     fun tickAnimationAndTransform(
         cfg: PlaybackConfig,
+        customAnim: PoseAndGlbParser.ParsedGlbAnimation?,
         dtSec: Float,
         captureSample: Boolean,
         onNonLoopFinished: () -> Unit,
@@ -489,6 +628,7 @@ private class StudioViewerHolder(
         Matrix.rotateM(rotScale, 0, turntableAngleDeg, 0f, 1f, 0f)
         Matrix.scaleM(rotScale, 0, cfg.modelScaleMultiplier, cfg.modelScaleMultiplier, cfg.modelScaleMultiplier)
         Matrix.multiplyMM(combined, 0, rotScale, 0, baseTransform, 0)
+        lastCombinedMatrix = combined.copyOf()
 
         val tm = engine.transformManager
         val rootInst = tm.getInstance(asset.root)
@@ -503,10 +643,13 @@ private class StudioViewerHolder(
             clockSec = studioClockSec,
         )
         val showBrows = FilamentLightingHelper.shouldShowBrows(effectiveExpr)
+        lastEyeU = effectiveExpr.uOffset
+        lastEyeV = effectiveExpr.vOffset
+        lastShowBrows = showBrows
         shaderLib.updateEyeAtlasOffset(effectiveExpr.uOffset, effectiveExpr.vOffset)
         shaderLib.updateBrowVisibility(showBrows)
 
-        // 2. Drive Animator with smooth crossfade blending
+        // 2. Drive Native Animator OR Custom Blender Animation + In-App Bone Poses
         val count = animator.animationCount
         var crossFadeAlpha = 1.0f
         if (count > 0) {
@@ -525,7 +668,7 @@ private class StudioViewerHolder(
             if (scrub != null) {
                 currentClipTimeSec = scrub * duration
                 finishedNotifiedForCurrentPlay = false
-            } else if (cfg.isPlaying) {
+            } else if (cfg.isPlaying && !cfg.poseModeEnabled) {
                 currentClipTimeSec += dtSec * cfg.playbackSpeed
                 if (cfg.loopEnabled) {
                     currentClipTimeSec %= duration
@@ -541,26 +684,80 @@ private class StudioViewerHolder(
 
             animator.applyAnimation(currentClipIndex, currentClipTimeSec)
 
-            if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f) {
+            if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f && customAnim == null) {
                 crossFadeElapsedSec += dtSec
                 if (crossFadeElapsedSec < cfg.crossFadeDurationSec) {
-                    // Filament applyCrossFade: alpha = 1.0 preserves current animation, 0.0 shows previous
                     crossFadeAlpha = (crossFadeElapsedSec / cfg.crossFadeDurationSec).coerceIn(0f, 1f)
                     animator.applyCrossFade(previousClipIndex, previousClipTimeSec, crossFadeAlpha)
                 } else {
                     previousClipIndex = -1
                 }
             }
-
-            animator.updateBoneMatrices()
-            FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
         }
 
-        if (!captureSample) return null
+        val combinedBones = linkedMapOf<String, FloatArray>()
+        if (customAnim != null) {
+            if (lastCustomAnimName != customAnim.name) {
+                lastCustomAnimName = customAnim.name
+                customAnimTimeSec = 0f
+            }
+            val dur = customAnim.durationSec.coerceAtLeast(0.05f)
+            val scrub = cfg.manualNormalizedTime
+            if (scrub != null) {
+                customAnimTimeSec = scrub * dur
+            } else if (cfg.isPlaying && !cfg.poseModeEnabled) {
+                customAnimTimeSec += dtSec * cfg.playbackSpeed
+                if (cfg.loopEnabled) {
+                    customAnimTimeSec %= dur
+                } else {
+                    customAnimTimeSec = customAnimTimeSec.coerceAtMost(dur)
+                }
+            }
+            for ((boneName, track) in customAnim.tracksByBoneName) {
+                combinedBones[boneName] = track.sampleQuaternion(customAnimTimeSec)
+            }
+        } else {
+            lastCustomAnimName = null
+        }
+
+        for ((boneName, rotVals) in cfg.boneRotationsDeg) {
+            combinedBones[boneName] = rotVals
+        }
+        lastEffectiveBones = combinedBones
+
+        PoseAndGlbParser.applyBoneOverrides(engine, asset, combinedBones)
+        if (count > 0 || asset.instance.skinCount > 0) {
+            animator.updateBoneMatrices()
+        }
+        FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
+
         val eye = DoubleArray(3)
         val center = DoubleArray(3)
         val up = DoubleArray(3)
         manipulator.getLookAt(eye, center, up)
+        val liveFov = resolveLiveVerticalFovDeg()
+
+        lastGizmoNormPos = if (cfg.poseModeEnabled && surfaceView.width > 0 && surfaceView.height > 0) {
+            val focusBone = if (cfg.selectedBoneGroup == PoseBoneGroup.SINGLE_BONE) {
+                cfg.selectedSingleBoneName
+            } else {
+                cfg.selectedBoneGroup.boneNames.firstOrNull() ?: "head"
+            }
+            PoseAndGlbParser.projectBoneToScreenNormalized(
+                engine = engine,
+                asset = asset,
+                boneName = focusBone,
+                cameraEye = eye,
+                cameraCenter = center,
+                cameraUp = up,
+                fovVerticalDeg = liveFov,
+                viewportAspect = surfaceView.width.toDouble() / surfaceView.height.toDouble(),
+            )
+        } else {
+            null
+        }
+
+        if (!captureSample) return null
         return RecordedFrameSample(
             timeSec = recordClockSec,
             palX = 0f,
@@ -587,7 +784,9 @@ private class StudioViewerHolder(
             palScaleMultiplier = cfg.modelScaleMultiplier,
             morphWeights = cfg.morphWeights.toList(),
             rawPalMatrix = combined.copyOf(),
-            cameraFovDeg = 45.0,
+            cameraFovDeg = liveFov,
+            poseFreezeFrame = cfg.poseModeEnabled,
+            boneRotationsDeg = combinedBones.mapValues { (_, v) -> v.copyOf() },
         )
     }
 }

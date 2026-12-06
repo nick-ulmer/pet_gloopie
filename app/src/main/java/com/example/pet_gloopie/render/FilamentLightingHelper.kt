@@ -2,10 +2,13 @@ package com.example.pet_gloopie.render
 
 import android.opengl.Matrix
 import com.example.pet_gloopie.game.SceneLightingProfile
+import com.example.pet_gloopie.model.CaptureResolutionPreset
 import com.example.pet_gloopie.model.ModelDiagnostics
+import com.example.pet_gloopie.model.NormalizedCropRect
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PalEyeExpression
 import com.example.pet_gloopie.model.PetActionState
+import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
@@ -14,6 +17,8 @@ import com.google.android.filament.Skybox
 import com.google.android.filament.View
 import com.google.android.filament.gltfio.FilamentAsset
 import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.tan
 
 /**
  * Shared Google Filament utilities used across both the [FilamentStudioViewport] and
@@ -40,6 +45,10 @@ object FilamentLightingHelper {
     ) {
         val keyLightEntity: Int = engine.entityManager.create()
         val fillLightEntity: Int = engine.entityManager.create()
+        val rimLightEntity: Int = engine.entityManager.create()
+        private var rimLightEnabled: Boolean = false
+        private var transparentSkyboxMode: Boolean = false
+        private var lastProfile: SceneLightingProfile? = null
         var indirectLight: IndirectLight? = null
             private set
         var skybox: Skybox? = null
@@ -63,6 +72,35 @@ object FilamentLightingHelper {
                 .castShadows(false)
                 .build(engine, fillLightEntity)
             scene.addEntity(fillLightEntity)
+
+            // Studio rim backlight (0 intensity by default; enabled cleanly in high-res / Studio Rim mode)
+            LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                .color(0.84f, 0.94f, 1.0f)
+                .intensity(0f)
+                .direction(-0.45f, -0.22f, 0.86f)
+                .castShadows(false)
+                .build(engine, rimLightEntity)
+            scene.addEntity(rimLightEntity)
+        }
+
+        fun setStudioRimEnabled(enabled: Boolean) {
+            rimLightEnabled = enabled
+            val lm = engine.lightManager
+            val rimInst = lm.getInstance(rimLightEntity)
+            if (rimInst != 0) {
+                lm.setIntensity(rimInst, if (enabled) 42_000f else 0f)
+            }
+        }
+
+        fun setTransparentBackdrop(transparent: Boolean) {
+            transparentSkyboxMode = transparent
+            if (transparent) {
+                scene.skybox = null
+                skybox?.let { engine.destroySkybox(it) }
+                skybox = null
+            } else if (skybox == null && lastProfile != null) {
+                applyProfile(lastProfile!!)
+            }
         }
 
         /**
@@ -70,6 +108,7 @@ object FilamentLightingHelper {
          * to match [profile].
          */
         fun applyProfile(profile: SceneLightingProfile) {
+            lastProfile = profile
             val lm = engine.lightManager
 
             val keyInst = lm.getInstance(keyLightEntity)
@@ -138,6 +177,12 @@ object FilamentLightingHelper {
             oldIndirect?.let { engine.destroyIndirectLight(it) }
 
             val oldSkybox = skybox
+            if (transparentSkyboxMode) {
+                scene.skybox = null
+                skybox = null
+                oldSkybox?.let { engine.destroySkybox(it) }
+                return
+            }
             val newSkybox = Skybox.Builder()
                 .color(
                     linearize(botR * 0.72f + skyR * 0.28f),
@@ -154,10 +199,13 @@ object FilamentLightingHelper {
         fun destroy() {
             scene.remove(keyLightEntity)
             scene.remove(fillLightEntity)
+            scene.remove(rimLightEntity)
             engine.lightManager.destroy(keyLightEntity)
             engine.lightManager.destroy(fillLightEntity)
+            engine.lightManager.destroy(rimLightEntity)
             engine.entityManager.destroy(keyLightEntity)
             engine.entityManager.destroy(fillLightEntity)
+            engine.entityManager.destroy(rimLightEntity)
 
             scene.indirectLight = null
             indirectLight?.let { engine.destroyIndirectLight(it) }
@@ -182,6 +230,114 @@ object FilamentLightingHelper {
         view.shadowType = View.ShadowType.PCF
         view.antiAliasing = View.AntiAliasing.FXAA
         view.dithering = View.Dithering.TEMPORAL
+    }
+
+    /**
+     * Applies high-fidelity offline photo & video rendering settings (4x MSAA, SSAO, soft PCSS
+     * shadows, HDR ACES quality, and clean alpha cutout when [isTransparent] is true).
+     */
+    fun configureHighQualityView(
+        view: View,
+        isTransparent: Boolean,
+        highQuality: Boolean,
+        msaaSampleCount: Int = 4,
+        enableDepthOfField: Boolean = false,
+    ) {
+        view.isPostProcessingEnabled = true
+        view.blendMode = if (isTransparent) View.BlendMode.TRANSLUCENT else View.BlendMode.OPAQUE
+        view.isShadowingEnabled = true
+        view.antiAliasing = View.AntiAliasing.FXAA
+        view.dithering = View.Dithering.TEMPORAL
+
+        if (highQuality) {
+            view.shadowType = View.ShadowType.PCSS
+            view.softShadowOptions = View.SoftShadowOptions().apply {
+                penumbraScale = 1.25f
+                penumbraRatioScale = 1.15f
+            }
+            view.renderQuality = View.RenderQuality().apply {
+                hdrColorBuffer = View.QualityLevel.HIGH
+            }
+            view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
+                enabled = false
+            }
+            view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
+                enabled = msaaSampleCount > 1
+                sampleCount = msaaSampleCount
+            }
+            view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                enabled = true
+                radius = 0.28f
+                intensity = 0.70f
+                power = 1.1f
+                quality = View.QualityLevel.HIGH
+            }
+            view.bloomOptions = View.BloomOptions().apply {
+                // Keep bloom off on alpha-transparent renders to prevent edge fringe halos
+                enabled = !isTransparent
+                strength = 0.055f
+                quality = View.QualityLevel.HIGH
+            }
+            view.depthOfFieldOptions = View.DepthOfFieldOptions().apply {
+                enabled = enableDepthOfField && !isTransparent
+                maxApertureDiameter = 0.011f
+                cocScale = 1.0f
+            }
+        } else {
+            view.shadowType = View.ShadowType.PCF
+            view.bloomOptions = View.BloomOptions().apply { enabled = false }
+            view.depthOfFieldOptions = View.DepthOfFieldOptions().apply { enabled = false }
+        }
+    }
+
+    /**
+     * Computes exact offscreen pixel dimensions from [resolutionPreset] and framing rect aspect,
+     * preserving native aspect ratio (rounded to multiples of 16 for hardware H.264 compatibility).
+     */
+    fun computeCaptureDimensions(
+        aspectRatio: Float,
+        preset: CaptureResolutionPreset,
+        maxEdgeCapPx: Int = 4096,
+    ): Pair<Int, Int> {
+        val safeAspect = aspectRatio.coerceIn(0.35f, 2.5f)
+        val rawW: Int
+        val rawH: Int
+        if (safeAspect <= 1.0f) {
+            rawW = preset.baseShortEdgePx
+            rawH = (rawW / safeAspect).roundToInt()
+        } else {
+            rawH = preset.baseShortEdgePx
+            rawW = (rawH * safeAspect).roundToInt()
+        }
+        val scaleDown = max(rawW, rawH).toFloat() / maxEdgeCapPx.toFloat()
+        val finalW = if (scaleDown > 1f) (rawW / scaleDown).roundToInt() else rawW
+        val finalH = if (scaleDown > 1f) (rawH / scaleDown).roundToInt() else rawH
+        val alignedW = ((finalW + 8) and 0xFFFFFFF0.toInt()).coerceIn(256, maxEdgeCapPx)
+        val alignedH = ((finalH + 8) and 0xFFFFFFF0.toInt()).coerceIn(256, maxEdgeCapPx)
+        return alignedW to alignedH
+    }
+
+    /**
+     * Applies an exact asymmetric perspective frustum matching [cropRect] inside the live viewport,
+     * so captured photos and videos render native higher-resolution 3D pixels for the selected box
+     * instead of cropping/stretching afterwards.
+     */
+    fun applySubFrustumProjection(
+        camera: Camera,
+        verticalFovDeg: Double,
+        screenAspect: Double,
+        cropRect: NormalizedCropRect,
+        near: Double = 0.05,
+        far: Double = 120.0,
+    ) {
+        val safeAspect = screenAspect.coerceIn(0.25, 4.0)
+        val halfH = near * tan(Math.toRadians(verticalFovDeg) * 0.5)
+        val halfW = halfH * safeAspect
+        val left = -halfW + 2.0 * halfW * cropRect.left.toDouble()
+        val right = -halfW + 2.0 * halfW * cropRect.right.toDouble()
+        val top = halfH - 2.0 * halfH * cropRect.top.toDouble()
+        val bottom = halfH - 2.0 * halfH * cropRect.bottom.toDouble()
+        camera.setProjection(Camera.Projection.PERSPECTIVE, left, right, bottom, top, near, far)
     }
 
     /**
@@ -325,6 +481,8 @@ object FilamentLightingHelper {
         overrideExpression: PalEyeExpression,
         autoBlinkEnabled: Boolean,
         clockSec: Float,
+        moodStat: Float = 80f,
+        energyStat: Float = 80f,
     ): PalEyeExpression {
         if (overrideExpression != PalEyeExpression.AUTO) {
             return overrideExpression
@@ -336,10 +494,15 @@ object FilamentLightingHelper {
         return when {
             actionState == PetActionState.PICKED_UP -> PalEyeExpression.TEARY
             actionState == PetActionState.SLEEP -> PalEyeExpression.SLEEPY
-            actionState == PetActionState.HAPPY || actionState == PetActionState.WAVE -> PalEyeExpression.HAPPY
-            actionState == PetActionState.SPLASH || actionState == PetActionState.PLAY -> PalEyeExpression.FIERCE
-            actionState == PetActionState.EAT -> PalEyeExpression.CALM
+            actionState == PetActionState.HAPPY ||
+                actionState == PetActionState.WAVE ||
+                actionState == PetActionState.PLAY ||
+                actionState == PetActionState.SPLASH -> PalEyeExpression.HAPPY
+            actionState == PetActionState.ATTACK -> PalEyeExpression.FIERCE
+            actionState == PetActionState.EAT -> if (isNaturalBlink) PalEyeExpression.SLEEPY else PalEyeExpression.NORMAL
             isNaturalBlink -> PalEyeExpression.SLEEPY
+            actionState == PetActionState.IDLE && energyStat < 25f -> PalEyeExpression.SLEEPY
+            actionState == PetActionState.IDLE && moodStat < 35f -> PalEyeExpression.CALM
             else -> PalEyeExpression.NORMAL
         }
     }

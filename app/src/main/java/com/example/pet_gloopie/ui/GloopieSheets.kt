@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Movie
@@ -52,7 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.pet_gloopie.animation.AnimationClipMapper
 import com.example.pet_gloopie.capture.RecordingPipelineOption
+import com.example.pet_gloopie.model.CaptureResolutionPreset
 import com.example.pet_gloopie.model.CapturedSnapshot
+import com.example.pet_gloopie.model.FramingAspectPreset
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.RecordedClip
@@ -73,11 +76,19 @@ fun GloopieModalSheets(
     onDismiss: () -> Unit,
     onSaveClipOverride: (PetActionState, String?) -> Unit,
     onImportGlbClick: () -> Unit,
+    onImportCustomPoseClick: () -> Unit,
+    onImportCustomAnimClick: () -> Unit,
     onDeleteImportedPal: (PalAssetOption) -> Unit,
     onCaptureNow: () -> Unit,
     onToggleRecord: () -> Unit,
     onDeleteSnapshot: (CapturedSnapshot) -> Unit,
     onDeleteRecordedClip: (RecordedClip) -> Unit,
+    onSelectAspectPreset: (FramingAspectPreset) -> Unit,
+    onSelectResolutionPreset: (CaptureResolutionPreset) -> Unit,
+    onToggleFramingRect: () -> Unit,
+    onToggleTransparentBg: () -> Unit,
+    onToggleStudioRim: () -> Unit,
+    onToggleDepthOfField: () -> Unit,
 ) {
     val activeSheet = state.activeModalSheet ?: return
 
@@ -94,18 +105,23 @@ fun GloopieModalSheets(
             ActiveModalSheet.DIAGNOSTICS_AND_ASSETS -> DiagnosticsAndAssetsSheetContent(
                 state = state,
                 onImportGlbClick = onImportGlbClick,
+                onImportCustomPoseClick = onImportCustomPoseClick,
+                onImportCustomAnimClick = onImportCustomAnimClick,
                 onDeleteImportedPal = onDeleteImportedPal,
             )
 
             ActiveModalSheet.CAPTURE_AND_RECORDING -> CaptureAndRecordingSheetContent(
-                snapshots = state.snapshots,
-                recordedClips = state.recordedClips,
-                isRecording = state.isRecording,
-                recordingElapsedSec = state.recordingElapsedSec,
+                state = state,
                 onCaptureNow = onCaptureNow,
                 onToggleRecord = onToggleRecord,
                 onDeleteSnapshot = onDeleteSnapshot,
                 onDeleteRecordedClip = onDeleteRecordedClip,
+                onSelectAspectPreset = onSelectAspectPreset,
+                onSelectResolutionPreset = onSelectResolutionPreset,
+                onToggleFramingRect = onToggleFramingRect,
+                onToggleTransparentBg = onToggleTransparentBg,
+                onToggleStudioRim = onToggleStudioRim,
+                onToggleDepthOfField = onToggleDepthOfField,
             )
         }
     }
@@ -207,6 +223,8 @@ private fun ClipBindingsSheetContent(
 private fun DiagnosticsAndAssetsSheetContent(
     state: GloopieUiState,
     onImportGlbClick: () -> Unit,
+    onImportCustomPoseClick: () -> Unit,
+    onImportCustomAnimClick: () -> Unit,
     onDeleteImportedPal: (PalAssetOption) -> Unit,
 ) {
     val diag = state.diagnostics
@@ -260,7 +278,25 @@ private fun DiagnosticsAndAssetsSheetContent(
         ) {
             Icon(Icons.Rounded.FolderOpen, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Import Custom .GLB From Phone Storage")
+            Text("Import Full Pal Model (.GLB)")
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onImportCustomPoseClick,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("+ Blender Pose .GLB", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onImportCustomAnimClick,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("+ Blender Anim .GLB", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
         }
 
         val imported = state.pals.filter { it.isUserImported }
@@ -293,7 +329,7 @@ private fun DiagnosticsAndAssetsSheetContent(
 
         HorizontalDivider()
         Text(
-            text = "Drop-In Asset Paths (for APK builds)",
+            text = "Palworld Game-Native Asset Paths (Private / Gitignored)",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
         )
@@ -301,10 +337,21 @@ private fun DiagnosticsAndAssetsSheetContent(
             text = "• app/src/main/assets/pals/gloopie/{gloopie.glb,icon.png}\n" +
                 "• app/src/main/assets/pals/gloopie_primo/{gloopie_primo.glb,icon.png}\n" +
                 "• app/src/main/assets/environments/custom/{meadow,beach,lagoon}.glb\n" +
-                "• app/src/main/assets/icons_and_ui/{berry,ball}.png & props/*.glb\n" +
-                "• app/src/main/assets/audio/custom/{pet,eat,play,nap,wave,splash,levelup}.ogg\n" +
-                "Tip: Run `python tools/import_bundle.py <bundle_dir>` to copy an extracted bundle!\n" +
-                "These folders are ignored by .gitignore so extracted game assets stay private.",
+                "• app/src/main/assets/props/*.glb & icons_and_ui/ & audio/custom/\n" +
+                "Tip: Run `python tools/import_bundle.py <bundle_dir>` for native exports.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider()
+        Text(
+            text = "Custom Blender Poses & Animations (${state.customPoses.size} poses, ${state.customAnimations.size} anims)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "• Repo folders (separate from Palworld native): app/src/main/assets/custom/poses/ and app/src/main/assets/custom/animations/\n" +
+                "• On-device imports & saved poses store cleanly in internal `custom_poses/` and `custom_animations/`.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -331,15 +378,23 @@ private fun DiagnosticsAndAssetsSheetContent(
 
 @Composable
 private fun CaptureAndRecordingSheetContent(
-    snapshots: List<CapturedSnapshot>,
-    recordedClips: List<RecordedClip>,
-    isRecording: Boolean,
-    recordingElapsedSec: Int,
+    state: GloopieUiState,
     onCaptureNow: () -> Unit,
     onToggleRecord: () -> Unit,
     onDeleteSnapshot: (CapturedSnapshot) -> Unit,
     onDeleteRecordedClip: (RecordedClip) -> Unit,
+    onSelectAspectPreset: (FramingAspectPreset) -> Unit,
+    onSelectResolutionPreset: (CaptureResolutionPreset) -> Unit,
+    onToggleFramingRect: () -> Unit,
+    onToggleTransparentBg: () -> Unit,
+    onToggleStudioRim: () -> Unit,
+    onToggleDepthOfField: () -> Unit,
 ) {
+    val snapshots = state.snapshots
+    val recordedClips = state.recordedClips
+    val isRecording = state.isRecording
+    val recordingElapsedSec = state.recordingElapsedSec
+    val cs = state.captureSettings
     val formatter = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.US) }
 
     Column(
@@ -350,10 +405,90 @@ private fun CaptureAndRecordingSheetContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = "Capture & Portrait Recording Hub",
+            text = "High-Res Capture & Transparent Export Hub",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
         )
+
+        // Resolution, Framing Aspect & Transparent/Quality Settings
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Output Quality (4x MSAA + SSAO + Soft Shadows)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CaptureResolutionPreset.entries.forEach { res ->
+                        FilterChip(
+                            selected = cs.resolutionPreset == res,
+                            onClick = { onSelectResolutionPreset(res) },
+                            label = { Text("${res.label} (${res.subtitle})", style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+                Text(
+                    text = "Framing Box Aspect (True Projection, Not Post-Crop)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FramingAspectPreset.entries.forEach { aspect ->
+                        FilterChip(
+                            selected = cs.aspectPreset == aspect,
+                            onClick = { onSelectAspectPreset(aspect) },
+                            label = { Text(aspect.label, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                    FilterChip(
+                        selected = cs.showFramingRect,
+                        onClick = onToggleFramingRect,
+                        leadingIcon = { Icon(Icons.Rounded.CropFree, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        label = { Text(if (cs.showFramingRect) "Box On" else "Show Box", style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = cs.transparentBackground,
+                        onClick = onToggleTransparentBg,
+                        label = {
+                            Text(
+                                text = if (cs.transparentBackground) "Transparent BG (PNG / WebP)" else "Transparent BG",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
+                    )
+                    FilterChip(
+                        selected = cs.studioRimLight,
+                        onClick = onToggleStudioRim,
+                        label = { Text("3-Pt Rim Light", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    FilterChip(
+                        selected = cs.depthOfFieldEnabled,
+                        onClick = onToggleDepthOfField,
+                        label = { Text("Portrait DoF", style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -432,7 +567,11 @@ private fun CaptureAndRecordingSheetContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${clip.durationSec}s • Movies/GloopiePet • ${formatter.format(Date(clip.timestampEpochMs))}",
+                            text = if (clip.isTransparentWebp) {
+                                "Transparent WebP • ${clip.durationSec}s • Pictures/GloopiePet • ${formatter.format(Date(clip.timestampEpochMs))}"
+                            } else {
+                                "30 FPS MP4 • ${clip.durationSec}s • Movies/GloopiePet • ${formatter.format(Date(clip.timestampEpochMs))}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

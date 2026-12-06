@@ -6,6 +6,7 @@ import android.view.SurfaceView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.pet_gloopie.animation.AnimationClipMapper
+import com.example.pet_gloopie.animation.PoseAndGlbParser
 import com.example.pet_gloopie.assets.AssetCatalog
 import com.example.pet_gloopie.audio.SoundAndHapticsManager
 import com.example.pet_gloopie.capture.ViewportCaptureManager
@@ -15,26 +16,43 @@ import com.example.pet_gloopie.game.PetGameEngine
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.AnimationClipInfo
 import com.example.pet_gloopie.model.AnimationSequencePreset
+import com.example.pet_gloopie.model.AutonomousAiActivity
 import com.example.pet_gloopie.model.CameraNavMode
+import com.example.pet_gloopie.model.CaptureResolutionPreset
+import com.example.pet_gloopie.model.CaptureSettings
 import com.example.pet_gloopie.model.CapturedSnapshot
+import com.example.pet_gloopie.model.CustomAnimationEntry
+import com.example.pet_gloopie.model.CustomPoseEntry
 import com.example.pet_gloopie.model.EnvironmentOption
+import com.example.pet_gloopie.model.FramingAspectPreset
 import com.example.pet_gloopie.model.ModelDiagnostics
+import com.example.pet_gloopie.model.NormalizedCropRect
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PalEyeExpression
 import com.example.pet_gloopie.model.PetActionState
 import com.example.pet_gloopie.model.PetInteraction
 import com.example.pet_gloopie.model.PetStats
 import com.example.pet_gloopie.model.PlaybackConfig
+import com.example.pet_gloopie.model.PoseBoneGroup
+import com.example.pet_gloopie.model.PoseSourceCategory
 import com.example.pet_gloopie.model.RecordedAudioCue
 import com.example.pet_gloopie.model.RecordedClip
 import com.example.pet_gloopie.model.RecordedFrameSample
 import com.example.pet_gloopie.model.RecordedTimeline
 import com.example.pet_gloopie.model.RendererPrototypeMode
 import com.example.pet_gloopie.model.ShaderVisualMode
+import com.example.pet_gloopie.model.TentacleCurlPreset
 import com.example.pet_gloopie.model.TimeOfDayMode
 import com.example.pet_gloopie.model.WorldItemKind
 import com.example.pet_gloopie.model.WorldStation
 import com.example.pet_gloopie.render.WorldNavigationController
+import java.io.File
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -87,6 +105,18 @@ data class GloopieUiState(
     val interactionLog: List<String> = emptyList(),
     val activeModalSheet: ActiveModalSheet? = null,
     val hideHudForCleanView: Boolean = false,
+    val captureSettings: CaptureSettings = CaptureSettings(),
+    val viewportWidthPx: Int = 1080,
+    val viewportHeightPx: Int = 1920,
+    val isRenderingSnapshot: Boolean = false,
+    val autonomousAiEnabled: Boolean = true,
+    val followVisitorEnabled: Boolean = false,
+    val headLookEnabled: Boolean = true,
+    val aiActivityLabel: String = AutonomousAiActivity.IDLE_OBSERVE.label,
+    val customPoses: List<CustomPoseEntry> = emptyList(),
+    val customAnimations: List<CustomAnimationEntry> = emptyList(),
+    val activeCustomParsedAnim: PoseAndGlbParser.ParsedGlbAnimation? = null,
+    val activePoseGizmoNormPos: Pair<Float, Float>? = null,
 ) {
     val activePal: PalAssetOption?
         get() = pals.firstOrNull { it.id == selectedPalId } ?: pals.firstOrNull()
@@ -127,22 +157,27 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
      * top Capture button to snapshot the live hardware surface via `PixelCopy`.
      */
     private var activeSurfaceView: SurfaceView? = null
+    private var activeFrameSampleProvider: (() -> RecordedFrameSample?)? = null
     private var transientReactionJob: Job? = null
     private var reactionBannerJob: Job? = null
     private var statusToastJob: Job? = null
     private var recordingTimerJob: Job? = null
     private val recordedTimelineSamples = mutableListOf<RecordedFrameSample>()
     private val recordedAudioCues = mutableListOf<RecordedAudioCue>()
+    private val parsedCustomAnimCache = mutableMapOf<String, PoseAndGlbParser.ParsedGlbAnimation>()
     @Volatile
     private var latestRecordSampleTimeSec = 0f
     private var isCapturingTimeline = false
     @Volatile
-    private var nextAutoRoamAtMs: Long = System.currentTimeMillis() + 3_200L
+    private var nextAutoRoamAtMs: Long = System.currentTimeMillis() + 6_500L
+    @Volatile
+    private var autonomousSleepStartedAtMs: Long = 0L
     @Volatile
     private var manualClipInspecting: Boolean = false
 
     init {
         refreshCatalogsAndSnapshots()
+        refreshCustomPosesAndAnimations()
         restorePersistedState()
         startPetSimulationTicker()
         startProximityHintTicker()
@@ -160,6 +195,19 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun registerActiveSurface(surfaceView: SurfaceView?) {
         activeSurfaceView = surfaceView
+    }
+
+    fun registerFrameSampleProvider(provider: (() -> RecordedFrameSample?)?) {
+        activeFrameSampleProvider = provider
+    }
+
+    fun updateViewportDimensions(widthPx: Int, heightPx: Int) {
+        if (widthPx > 0 && heightPx > 0) {
+            _uiState.update { st ->
+                if (st.viewportWidthPx == widthPx && st.viewportHeightPx == heightPx) st
+                else st.copy(viewportWidthPx = widthPx, viewportHeightPx = heightPx)
+            }
+        }
     }
 
     private fun refreshCatalogsAndSnapshots() {
@@ -219,6 +267,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     targetState = PetActionState.IDLE,
                     manualOverrides = saved.clipOverridesByPal[validPalId].orEmpty(),
                 ) ?: state.playbackConfig.selectedClipIndex
+                val isWorld = saved.prototypeMode == RendererPrototypeMode.PET_WORLD
                 state.copy(
                     selectedPalId = validPalId,
                     selectedEnvironmentId = validEnvId,
@@ -232,13 +281,15 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     petStats = syncedStats,
                     currentActionState = initialAction,
                     clipOverridesByPal = saved.clipOverridesByPal,
+                    activeCustomParsedAnim = null,
+                    activePoseGizmoNormPos = null,
                     playbackConfig = state.playbackConfig.copy(
                         selectedClipIndex = idleIdx,
-                        eyeExpression = if (saved.prototypeMode == RendererPrototypeMode.PET_WORLD) {
-                            PalEyeExpression.AUTO
-                        } else {
-                            state.playbackConfig.eyeExpression
-                        },
+                        eyeExpression = if (isWorld) PalEyeExpression.AUTO else state.playbackConfig.eyeExpression,
+                        poseModeEnabled = if (isWorld) false else state.playbackConfig.poseModeEnabled,
+                        boneRotationsDeg = if (isWorld) emptyMap() else state.playbackConfig.boneRotationsDeg,
+                        activePoseId = if (isWorld) null else state.playbackConfig.activePoseId,
+                        activeCustomAnimationId = if (isWorld) null else state.playbackConfig.activeCustomAnimationId,
                     ),
                 )
             }
@@ -289,82 +340,213 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleNextAutoRoam(minMs: Long = 4_500L, maxMs: Long = 8_000L) {
+    private fun scheduleNextAutoRoam(minMs: Long = 6_000L, maxMs: Long = 10_500L) {
         nextAutoRoamAtMs = System.currentTimeMillis() + kotlin.random.Random.nextLong(minMs, maxMs + 1L)
     }
 
     private fun startAutonomousRoamLoop() {
         viewModelScope.launch {
             while (true) {
-                delay(900L)
+                delay(950L)
                 val st = _uiState.value
                 if (st.prototypeMode != RendererPrototypeMode.PET_WORLD) continue
-                if (st.currentActionState != PetActionState.IDLE) continue
-                if (!st.playbackConfig.isPlaying || st.playbackConfig.manualNormalizedTime != null) continue
+                if (!st.autonomousAiEnabled) continue
                 if (st.isCarryingPal || navController.isCarryingPal || navController.palWalkingToTarget) continue
-                if (st.activeSequenceQueue.isNotEmpty() || st.activePropAssetPath != null || st.heldWorldItem != null) continue
                 if (manualClipInspecting || st.discoveredClips.isEmpty()) continue
+                if (!st.playbackConfig.isPlaying || st.playbackConfig.manualNormalizedTime != null) continue
+
+                // Wake automatically from autonomous / bed nap after a cozy rest
+                if (st.currentActionState == PetActionState.SLEEP) {
+                    val sleptMs = if (autonomousSleepStartedAtMs > 0L) {
+                        System.currentTimeMillis() - autonomousSleepStartedAtMs
+                    } else 0L
+                    if (autonomousSleepStartedAtMs > 0L && (sleptMs > 12_000L || st.petStats.energy >= 96f)) {
+                        autonomousSleepStartedAtMs = 0L
+                        wakeUpPalCleanly()
+                    }
+                    continue
+                }
+
+                if (st.currentActionState != PetActionState.IDLE) continue
+                if (st.activeSequenceQueue.isNotEmpty() || st.activePropAssetPath != null) continue
                 if (System.currentTimeMillis() < nextAutoRoamAtMs) continue
 
-                val dest = pickScenicRoamPoint(navController.palX, navController.palZ)
-                val overrides = st.clipOverridesByPal[st.selectedPalId].orEmpty()
-                val walkIdx = AnimationClipMapper.resolveClipIndexForState(
-                    clips = st.discoveredClips,
-                    targetState = PetActionState.WALK,
-                    manualOverrides = overrides,
-                ) ?: continue
+                val roll = kotlin.random.Random.nextFloat()
 
-                android.util.Log.d(
-                    "GloopieAnimFlow",
-                    "AutoRoam -> (${dest.first}, ${dest.second}) walkIdx=$walkIdx (${st.discoveredClips.getOrNull(walkIdx)?.name})",
-                )
-                _uiState.update { cur ->
-                    cur.copy(
-                        currentActionState = PetActionState.WALK,
-                        playbackConfig = cur.playbackConfig.copy(
-                            selectedClipIndex = walkIdx,
-                            loopEnabled = true,
-                            isPlaying = true,
-                            manualNormalizedTime = null,
-                        ),
-                    )
+                // 1. Follow visitor or trot eagerly toward a held treat/sphere in 1P/3P
+                if (st.cameraNavMode != CameraNavMode.ORBIT && (st.followVisitorEnabled || navController.heldWorldItem != null)) {
+                    val distToVisitor = hypot(navController.playerX - navController.palX, navController.playerZ - navController.palZ)
+                    if (distToVisitor > 1.95f) {
+                        val ang = atan2(
+                            (navController.palZ - navController.playerZ).toDouble(),
+                            (navController.palX - navController.playerX).toDouble(),
+                        )
+                        val destX = (navController.playerX + cos(ang) * 1.35).toFloat().coerceIn(-3.1f, 3.1f)
+                        val destZ = (navController.playerZ + sin(ang) * 1.35).toFloat().coerceIn(-3.1f, 3.1f)
+                        walkAiToPoint(
+                            x = destX,
+                            z = destZ,
+                            activity = AutonomousAiActivity.APPROACHING_PLAYER,
+                            banner = if (navController.heldWorldItem != null) {
+                                "Gloopie spotted your ${navController.heldWorldItem!!.displayName}!"
+                            } else null,
+                        ) {
+                            scheduleNextAutoRoam(4_200L, 7_000L)
+                            if (navController.heldWorldItem != null) {
+                                triggerPetInteraction(PetInteraction.WAVE, keepPosition = true)
+                            } else {
+                                transitionToIdleCleanly()
+                            }
+                        }
+                        continue
+                    }
                 }
-                navController.walkPalToPoint(dest.first, dest.second) {
-                    scheduleNextAutoRoam(4_200L, 7_800L)
+
+                // 2. Needs-driven interactive station visit (Bed/Cushion, Water Pool, Play Ring, Snack Area)
+                val chosenStation: WorldStation? = when {
+                    st.petStats.energy < 42f || (st.lightingProfile.isNight && st.petStats.energy < 70f && roll < 0.45f) ->
+                        WorldNavigationController.WORLD_STATIONS.firstOrNull {
+                            it.id == if (roll < 0.5f) "station_bed" else "station_nap"
+                        }
+                    st.petStats.cleanliness < 58f || roll < 0.24f ->
+                        WorldNavigationController.WORLD_STATIONS.firstOrNull { it.id == "station_tidepool" }
+                    st.petStats.mood < 72f && roll < 0.48f ->
+                        WorldNavigationController.WORLD_STATIONS.firstOrNull { it.id == "station_play" }
+                    st.petStats.hunger < 55f && roll < 0.62f ->
+                        WorldNavigationController.WORLD_STATIONS.firstOrNull { it.id == "station_snack" }
+                    else -> null
+                }
+
+                if (chosenStation != null) {
+                    val distStation = hypot(chosenStation.worldX - navController.palX, chosenStation.worldZ - navController.palZ)
+                    if (distStation > 0.7f) {
+                        val activity = when (chosenStation.interaction) {
+                            PetInteraction.BED, PetInteraction.NAP -> AutonomousAiActivity.SLEEPING
+                            PetInteraction.SPLASH -> AutonomousAiActivity.BATHING
+                            PetInteraction.PLAY -> AutonomousAiActivity.PLAYING
+                            else -> AutonomousAiActivity.GOING_TO_STATION
+                        }
+                        // Keep autonomous station visits inside the visible Orbit plaza when in Orbit camera
+                        val rawX = chosenStation.worldX
+                        val rawZ = chosenStation.worldZ
+                        val destX: Float
+                        val destZ: Float
+                        if (st.cameraNavMode == CameraNavMode.ORBIT) {
+                            destX = (rawX * 0.65f).coerceIn(-1.10f, 1.10f)
+                            destZ = (rawZ * 0.65f).coerceIn(-1.15f, 0.85f)
+                        } else {
+                            val approachScale = if (hypot(rawX, rawZ) > 1.85f) 0.78f else 0.90f
+                            destX = rawX * approachScale
+                            destZ = rawZ * approachScale
+                        }
+                        walkAiToPoint(
+                            x = destX,
+                            z = destZ,
+                            activity = AutonomousAiActivity.GOING_TO_STATION,
+                            banner = null,
+                        ) {
+                            _uiState.update { it.copy(aiActivityLabel = activity.label) }
+                            if (chosenStation.interaction == PetInteraction.BED || chosenStation.interaction == PetInteraction.NAP) {
+                                autonomousSleepStartedAtMs = System.currentTimeMillis()
+                            }
+                            if (chosenStation.id == "station_snack") {
+                                triggerPetInteraction(PetInteraction.WAVE, keepPosition = true)
+                            } else {
+                                triggerPetInteraction(chosenStation.interaction, keepPosition = true)
+                            }
+                        }
+                        continue
+                    }
+                }
+
+                // 3. Calm in-place wave or scenic center-plaza stroll
+                if (roll < 0.22f) {
+                    scheduleNextAutoRoam(6_500L, 10_500L)
+                    _uiState.update { it.copy(aiActivityLabel = AutonomousAiActivity.IDLE_OBSERVE.label) }
+                    triggerPetInteraction(PetInteraction.WAVE, keepPosition = true)
+                    continue
+                }
+
+                val dest = pickScenicRoamPoint(navController.palX, navController.palZ, st.cameraNavMode == CameraNavMode.ORBIT)
+                walkAiToPoint(
+                    x = dest.first,
+                    z = dest.second,
+                    activity = AutonomousAiActivity.ROAMING,
+                    banner = null,
+                ) {
+                    scheduleNextAutoRoam(6_000L, 11_000L)
                     transitionToIdleCleanly()
                 }
             }
         }
     }
 
-    private fun pickScenicRoamPoint(curX: Float, curZ: Float): Pair<Float, Float> {
+    private fun walkAiToPoint(
+        x: Float,
+        z: Float,
+        activity: AutonomousAiActivity,
+        banner: String?,
+        onArrived: () -> Unit,
+    ) {
+        val st = _uiState.value
+        val overrides = st.clipOverridesByPal[st.selectedPalId].orEmpty()
+        val walkIdx = AnimationClipMapper.resolveClipIndexForState(
+            clips = st.discoveredClips,
+            targetState = PetActionState.WALK,
+            manualOverrides = overrides,
+        ) ?: return
+        _uiState.update { cur ->
+            cur.copy(
+                currentActionState = PetActionState.WALK,
+                aiActivityLabel = activity.label,
+                reactionBanner = banner ?: cur.reactionBanner,
+                playbackConfig = cur.playbackConfig.copy(
+                    selectedClipIndex = walkIdx,
+                    loopEnabled = true,
+                    isPlaying = true,
+                    manualNormalizedTime = null,
+                    activeCustomAnimationId = null,
+                ),
+                activeCustomParsedAnim = null,
+            )
+        }
+        if (banner != null) showReactionBanner(banner)
+        navController.walkPalToPoint(x, z, facePlayerOnArrival = (activity == AutonomousAiActivity.APPROACHING_PLAYER)) {
+            onArrived()
+        }
+    }
+
+    private fun pickScenicRoamPoint(curX: Float, curZ: Float, keepInOrbitFrame: Boolean = false): Pair<Float, Float> {
         val cozySpots = listOf(
             0.0f to 0.0f,
-            0.85f to 0.70f,
-            -0.85f to 0.65f,
-            1.05f to -0.65f,
-            -1.00f to -0.55f,
-            0.25f to 1.25f,
-            -0.45f to -1.10f,
-            1.15f to 0.25f,
+            0.75f to 0.45f,
+            -0.75f to 0.45f,
+            0.85f to -0.55f,
+            -0.85f to -0.50f,
+            0.20f to 0.75f,
+            -0.35f to -0.85f,
+            0.90f to 0.15f,
         )
         repeat(8) { idx ->
-            val candidate = if (idx < 3 && kotlin.random.Random.nextFloat() < 0.55f) {
+            val candidate = if (idx < 3 && kotlin.random.Random.nextFloat() < 0.6f) {
                 cozySpots.random()
             } else {
                 val ang = kotlin.random.Random.nextDouble(0.0, 2.0 * kotlin.math.PI)
-                val r = kotlin.random.Random.nextDouble(0.65, 1.65)
-                (kotlin.math.cos(ang) * r).toFloat() to (kotlin.math.sin(ang) * r).toFloat()
+                val maxR = if (keepInOrbitFrame) 1.05 else 1.55
+                val r = kotlin.random.Random.nextDouble(0.55, maxR)
+                val rx = (kotlin.math.cos(ang) * r).toFloat()
+                val rz = (kotlin.math.sin(ang) * r).toFloat()
+                if (keepInOrbitFrame) rx.coerceIn(-1.05f, 1.05f) to rz.coerceIn(-1.05f, 0.80f) else rx to rz
             }
             val distFromCur = kotlin.math.hypot(candidate.first - curX, candidate.second - curZ)
             val clearOfStations = WorldNavigationController.WORLD_STATIONS.all { st ->
-                kotlin.math.hypot(candidate.first - st.worldX, candidate.second - st.worldZ) >= 1.20f
+                kotlin.math.hypot(candidate.first - st.worldX, candidate.second - st.worldZ) >= 1.10f
             }
-            if (distFromCur >= 1.0f && clearOfStations) {
+            if (distFromCur >= 0.85f && clearOfStations) {
                 return candidate
             }
         }
-        return (if (curX >= 0f) -0.95f else 0.95f) to (if (curZ >= 0f) -0.75f else 0.75f)
+        return (if (curX >= 0f) -0.75f else 0.75f) to (if (curZ >= 0f) -0.60f else 0.50f)
     }
 
     fun selectPal(palId: String) {
@@ -385,10 +567,16 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 isCarryingPal = false,
                 activeSequenceQueue = emptyList(),
                 discoveredClips = emptyList(),
+                activeCustomParsedAnim = null,
+                activePoseGizmoNormPos = null,
                 playbackConfig = state.playbackConfig.copy(
                     selectedClipIndex = 0,
                     manualNormalizedTime = null,
                     isPlaying = true,
+                    poseModeEnabled = false,
+                    boneRotationsDeg = emptyMap(),
+                    activePoseId = null,
+                    activeCustomAnimationId = null,
                 ),
             )
         }
@@ -426,12 +614,19 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     activePropAssetPath = if (mode == RendererPrototypeMode.PET_WORLD) null else state.activePropAssetPath,
                     isCarryingPal = false,
                     heldWorldItem = null,
+                    activeCustomParsedAnim = null,
+                    activePoseGizmoNormPos = null,
                     playbackConfig = state.playbackConfig.copy(
                         selectedClipIndex = resolvedClip,
                         loopEnabled = true,
                         isPlaying = true,
+                        manualNormalizedTime = null,
                         autoTurntable = if (mode == RendererPrototypeMode.PET_WORLD) false else state.playbackConfig.autoTurntable,
                         eyeExpression = resetEyes,
+                        poseModeEnabled = false,
+                        boneRotationsDeg = emptyMap(),
+                        activePoseId = null,
+                        activeCustomAnimationId = null,
                     ),
                 )
             }
@@ -887,7 +1082,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
             PetInteraction.INKJET -> clips.indexOfFirst { it.name.contains("InkJet_Start", ignoreCase = true) }
                 .takeIf { it >= 0 }
                 ?: AnimationClipMapper.resolveClipIndexForState(clips, PetActionState.SPLASH, overrides)
-            PetInteraction.JUMP -> clips.indexOfFirst { it.name.contains("JumpStart", ignoreCase = true) }
+            PetInteraction.JUMP, PetInteraction.PLAY -> clips.indexOfFirst { it.name.contains("JumpStart", ignoreCase = true) }
                 .takeIf { it >= 0 }
                 ?: AnimationClipMapper.resolveClipIndexForState(clips, PetActionState.PLAY, overrides)
             PetInteraction.SPLASH -> clips.indexOfFirst { it.name.contains("_Spa", ignoreCase = true) }
@@ -902,7 +1097,14 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         // Build seamless sequence queue for multi-stage animations (including SleepStart -> looping SleepLoop!)
         val chainQueue: List<Pair<Int, Boolean>> = when (interaction) {
             PetInteraction.INKJET -> buildChainSteps(clips, listOf("InkJet_Loop", "InkJet_End"))
-            PetInteraction.JUMP -> buildChainSteps(clips, listOf("JumpLoop", "JumpEnd"))
+            PetInteraction.JUMP, PetInteraction.PLAY -> {
+                val firstName = clips.getOrNull(resolvedClip)?.name.orEmpty()
+                if (firstName.contains("JumpStart", ignoreCase = true)) {
+                    buildChainSteps(clips, listOf("JumpLoop", "JumpEnd"))
+                } else {
+                    emptyList()
+                }
+            }
             PetInteraction.BONK -> buildChainSteps(clips, listOf("GetUp_FrontDown"))
             PetInteraction.NAP, PetInteraction.BED -> {
                 val loopIdx = clips.indexOfFirst { it.name.contains("SleepLoop", ignoreCase = true) }
@@ -951,6 +1153,16 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             chainQueue.isEmpty() && interaction.targetActionState.shouldLoopInGame
         }
+        val simResult = PetGameEngine.performInteraction(
+            currentStats = current.petStats,
+            interaction = interaction,
+            nowEpochMs = System.currentTimeMillis(),
+        )
+        if (simResult.leveledUp) {
+            soundManager.playLevelUp(current.soundMuted)
+        }
+        viewModelScope.launch { preferencesRepo.savePetStats(simResult.updatedStats) }
+
         android.util.Log.d(
             "GloopieAnimFlow",
             "Interaction=${interaction.name} clipIdx=$resolvedClip (${clipObj?.name}) loop=$loopClip chain=$chainQueue",
@@ -958,25 +1170,28 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update { state ->
             state.copy(
+                petStats = simResult.updatedStats,
                 currentActionState = interaction.targetActionState,
                 activePropAssetPath = interaction.propAssetPath,
                 isCarryingPal = false,
                 activeSequenceQueue = chainQueue,
-                reactionBanner = banner,
+                reactionBanner = if (simResult.leveledUp) simResult.reactionBubble else banner,
                 interactionLog = (listOf(logEntry) + state.interactionLog).take(16),
+                activeCustomParsedAnim = null,
                 playbackConfig = state.playbackConfig.copy(
                     selectedClipIndex = resolvedClip,
                     isPlaying = true,
                     loopEnabled = loopClip,
                     manualNormalizedTime = null,
+                    activeCustomAnimationId = null,
                 ),
             )
         }
-        showReactionBanner(banner)
+        showReactionBanner(if (simResult.leveledUp) simResult.reactionBubble else banner)
 
-        // Timed return to Idle for looping toy actions (eat/play prop showcase), while non-loop
-        // clips also flow automatically on completion via onClipPlaybackCompleted().
-        if (!isSleepInteraction && chainQueue.isEmpty()) {
+        // Timed return to Idle only for looping toy showcase actions; non-loop clips and chained
+        // sequences transition cleanly via onClipPlaybackCompleted() without overlapping timers.
+        if (loopClip && !isSleepInteraction && chainQueue.isEmpty()) {
             val holdMs = ((clipObj?.durationSeconds ?: 2.4f).coerceIn(2.0f, 3.8f) * 1000L).toLong()
             transientReactionJob = viewModelScope.launch {
                 delay(holdMs)
@@ -1058,6 +1273,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun transitionToIdleCleanly() {
+        transientReactionJob?.cancel()
         val latest = _uiState.value
         val idleOverrides = latest.clipOverridesByPal[latest.selectedPalId].orEmpty()
         val idleClip = AnimationClipMapper.resolveClipIndexForState(
@@ -1069,13 +1285,16 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { st ->
             st.copy(
                 currentActionState = PetActionState.IDLE,
+                aiActivityLabel = AutonomousAiActivity.IDLE_OBSERVE.label,
                 activePropAssetPath = null,
                 activeSequenceQueue = emptyList(),
+                activeCustomParsedAnim = null,
                 playbackConfig = st.playbackConfig.copy(
                     selectedClipIndex = idleClip,
                     loopEnabled = true,
                     isPlaying = true,
                     manualNormalizedTime = null,
+                    activeCustomAnimationId = null,
                 ),
             )
         }
@@ -1093,11 +1312,13 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 currentActionState = PetActionState.IDLE,
                 activePropAssetPath = null,
                 activeSequenceQueue = emptyList(),
+                activeCustomParsedAnim = null,
                 playbackConfig = state.playbackConfig.copy(
                     selectedClipIndex = index,
                     loopEnabled = overrideLoopDefault ?: clip.loopByDefault,
                     isPlaying = true,
                     manualNormalizedTime = null,
+                    activeCustomAnimationId = null,
                 ),
             )
         }
@@ -1242,14 +1463,93 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun computeNormalizedCropRect(
+        settings: CaptureSettings = _uiState.value.captureSettings,
+        widthPx: Int = _uiState.value.viewportWidthPx,
+        heightPx: Int = _uiState.value.viewportHeightPx,
+    ): NormalizedCropRect {
+        val targetAspect = settings.aspectPreset.aspectRatio
+        if (!settings.showFramingRect || targetAspect == null) {
+            return NormalizedCropRect(0f, 0f, 1f, 1f)
+        }
+        val screenW = widthPx.coerceAtLeast(360).toFloat()
+        val screenH = heightPx.coerceAtLeast(640).toFloat()
+        val scale = settings.frameScale.coerceIn(0.42f, 0.96f)
+        var rectW = screenW * scale
+        var rectH = rectW / targetAspect
+        if (rectH > screenH * scale) {
+            rectH = screenH * scale
+            rectW = rectH * targetAspect
+        }
+        val wFrac = (rectW / screenW).coerceIn(0.18f, 1f)
+        val hFrac = (rectH / screenH).coerceIn(0.18f, 1f)
+        val halfW = wFrac * 0.5f
+        val halfH = hFrac * 0.5f
+        val cx = settings.frameCenterX.coerceIn(halfW, 1f - halfW)
+        val cy = settings.frameCenterY.coerceIn(halfH, 1f - halfH)
+        return NormalizedCropRect(
+            left = (cx - halfW).coerceIn(0f, 1f),
+            top = (cy - halfH).coerceIn(0f, 1f),
+            right = (cx + halfW).coerceIn(0f, 1f),
+            bottom = (cy + halfH).coerceIn(0f, 1f),
+        )
+    }
+
     fun captureCurrentViewport() {
+        val state = _uiState.value
+        val pal = state.activePal
+        val sampleProvider = activeFrameSampleProvider
+        val liveSample = if (state.prototypeMode != RendererPrototypeMode.SCENEVIEW_COMPOSE && sampleProvider != null && pal != null) {
+            sampleProvider.invoke()
+        } else null
+
+        if (liveSample != null && pal != null) {
+            if (state.isRenderingSnapshot) return
+            soundManager.playCaptureCue(state.soundMuted)
+            val cropRect = computeNormalizedCropRect(state.captureSettings, state.viewportWidthPx, state.viewportHeightPx)
+            val timeline = RecordedTimeline(
+                pal = pal,
+                environment = if (state.prototypeMode == RendererPrototypeMode.FILAMENT_STUDIO) null else state.activeEnvironment,
+                timeOfDayMode = state.timeOfDayMode,
+                durationSec = 0.5f,
+                samples = listOf(liveSample),
+                showGrid = state.playbackConfig.showGrid,
+                captureSettings = state.captureSettings,
+                viewportWidthPx = state.viewportWidthPx,
+                viewportHeightPx = state.viewportHeightPx,
+                cropRect = cropRect,
+            )
+            _uiState.update { it.copy(isRenderingSnapshot = true) }
+            showStatusToast("Rendering ${state.captureSettings.resolutionPreset.label} ${if (state.captureSettings.transparentBackground) "Transparent PNG" else "Photo"}...")
+            viewModelScope.launch {
+                val res = captureManager.renderOfflineSnapshot(
+                    assetCatalog = assetCatalog,
+                    timeline = timeline,
+                    prototypeMode = state.prototypeMode,
+                    exportToGallery = true,
+                )
+                res.onSuccess { snapshot ->
+                    _uiState.update { st ->
+                        st.copy(
+                            isRenderingSnapshot = false,
+                            snapshots = listOf(snapshot) + st.snapshots,
+                        )
+                    }
+                    showStatusToast("Saved ${state.captureSettings.resolutionPreset.label} Photo: ${snapshot.fileName}")
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isRenderingSnapshot = false) }
+                    showStatusToast("High-res snapshot failed: ${err.message}")
+                }
+            }
+            return
+        }
+
         val surface = activeSurfaceView
         if (surface == null) {
             showStatusToast("3D surface not attached yet")
             return
         }
-        val state = _uiState.value
-        val palName = state.activePal?.displayName ?: "Gloopie"
+        val palName = pal?.displayName ?: "Gloopie"
         soundManager.playCaptureCue(state.soundMuted)
         captureManager.captureSurfaceSnapshot(
             surfaceView = surface,
@@ -1377,6 +1677,10 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 samples = samples,
                 audioCues = audioCues,
                 showGrid = state.playbackConfig.showGrid,
+                captureSettings = state.captureSettings,
+                viewportWidthPx = state.viewportWidthPx,
+                viewportHeightPx = state.viewportHeightPx,
+                cropRect = computeNormalizedCropRect(state.captureSettings, state.viewportWidthPx, state.viewportHeightPx),
             )
             val result = captureManager.renderOfflineTimelineToMp4(
                 assetCatalog = assetCatalog,
@@ -1394,7 +1698,8 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                         recordedClips = listOf(clip) + st.recordedClips,
                     )
                 }
-                showStatusToast("Saved 30 FPS HD Video (${clip.durationSec}s): ${clip.fileName}")
+                val kindMsg = if (clip.isTransparentWebp) "Transparent WebP" else "${state.captureSettings.resolutionPreset.label} 30 FPS MP4"
+                showStatusToast("Saved $kindMsg (${clip.durationSec}s): ${clip.fileName}")
             }.onFailure { err ->
                 _uiState.update { it.copy(isRenderingVideo = false, videoRenderProgress = 0f) }
                 showStatusToast("Offline render failed: ${err.message}")
@@ -1435,6 +1740,479 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleCleanHud() {
         _uiState.update { it.copy(hideHudForCleanView = !it.hideHudForCleanView) }
+    }
+
+    // --- Capture Framing, Resolution & Visual Quality Controls ---
+
+    fun toggleFramingRect() {
+        _uiState.update { st ->
+            val nextShow = !st.captureSettings.showFramingRect
+            val nextAspect = if (nextShow && st.captureSettings.aspectPreset == FramingAspectPreset.FULL_SCREEN) {
+                FramingAspectPreset.PORTRAIT_9_16
+            } else {
+                st.captureSettings.aspectPreset
+            }
+            st.copy(
+                captureSettings = st.captureSettings.copy(
+                    showFramingRect = nextShow,
+                    adjustFramingRect = nextShow,
+                    aspectPreset = nextAspect,
+                )
+            )
+        }
+    }
+
+    fun toggleAdjustFramingRect() {
+        _uiState.update { st ->
+            st.copy(
+                captureSettings = st.captureSettings.copy(
+                    adjustFramingRect = !st.captureSettings.adjustFramingRect
+                )
+            )
+        }
+    }
+
+    fun setFramingAspectPreset(preset: FramingAspectPreset) {
+        _uiState.update { st ->
+            st.copy(
+                captureSettings = st.captureSettings.copy(
+                    aspectPreset = preset,
+                    showFramingRect = preset != FramingAspectPreset.FULL_SCREEN,
+                    adjustFramingRect = preset != FramingAspectPreset.FULL_SCREEN,
+                    frameCenterX = 0.5f,
+                    frameCenterY = 0.46f,
+                )
+            )
+        }
+    }
+
+    fun moveFramingRectBy(normDx: Float, normDy: Float) {
+        _uiState.update { st ->
+            val cur = st.captureSettings
+            st.copy(
+                captureSettings = cur.copy(
+                    frameCenterX = (cur.frameCenterX + normDx).coerceIn(0.15f, 0.85f),
+                    frameCenterY = (cur.frameCenterY + normDy).coerceIn(0.15f, 0.85f),
+                )
+            )
+        }
+    }
+
+    fun setFramingRectScale(scale: Float) {
+        _uiState.update { st ->
+            st.copy(
+                captureSettings = st.captureSettings.copy(
+                    frameScale = scale.coerceIn(0.42f, 0.96f)
+                )
+            )
+        }
+    }
+
+    fun setCaptureResolution(preset: CaptureResolutionPreset) {
+        _uiState.update { st ->
+            st.copy(captureSettings = st.captureSettings.copy(resolutionPreset = preset))
+        }
+    }
+
+    fun toggleTransparentBackground() {
+        _uiState.update { st ->
+            val next = !st.captureSettings.transparentBackground
+            st.copy(captureSettings = st.captureSettings.copy(transparentBackground = next))
+        }
+        val on = _uiState.value.captureSettings.transparentBackground
+        showStatusToast(
+            if (on) "Transparent BG ON: Photos = Alpha PNG • Video = Animated WebP" else "Transparent BG OFF: Normal MP4 & Photos",
+        )
+    }
+
+    fun toggleStudioRimLight() {
+        _uiState.update { st ->
+            st.copy(captureSettings = st.captureSettings.copy(studioRimLight = !st.captureSettings.studioRimLight))
+        }
+    }
+
+    fun toggleDepthOfField() {
+        _uiState.update { st ->
+            st.copy(captureSettings = st.captureSettings.copy(depthOfFieldEnabled = !st.captureSettings.depthOfFieldEnabled))
+        }
+    }
+
+    // --- Autonomous Pet AI & Head Look-At Toggles ---
+
+    fun toggleAutonomousAi() {
+        val next = !_uiState.value.autonomousAiEnabled
+        _uiState.update { it.copy(autonomousAiEnabled = next) }
+        showStatusToast(if (next) "Autonomous Needs AI ON" else "Autonomous AI Paused")
+    }
+
+    fun toggleFollowVisitor() {
+        val next = !_uiState.value.followVisitorEnabled
+        _uiState.update { it.copy(followVisitorEnabled = next) }
+        showStatusToast(if (next) "Follow Me ON (1P/3P)" else "Follow Me OFF")
+    }
+
+    fun toggleHeadLookAt() {
+        val next = !_uiState.value.headLookEnabled
+        _uiState.update { it.copy(headLookEnabled = next) }
+    }
+
+    // --- In-App Pose Mode & Blender Custom Poses / Animations ---
+
+    fun refreshCustomPosesAndAnimations() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loadedPoses = mutableListOf<CustomPoseEntry>()
+            val loadedAnims = mutableListOf<CustomAnimationEntry>()
+            parsedCustomAnimCache.clear()
+
+            for (assetPath in assetCatalog.listBundledCustomPoseFiles()) {
+                runCatching {
+                    val buf = assetCatalog.readAssetBytes(assetPath)
+                    val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                    val fileName = assetPath.substringAfterLast('/')
+                    val pose = if (fileName.endsWith(".json", ignoreCase = true)) {
+                        PoseAndGlbParser.deserializePoseFromJson(bytes.decodeToString())
+                    } else {
+                        PoseAndGlbParser.parseStaticPoseFromGlb(
+                            bytes = bytes,
+                            id = "bundled_pose_$fileName",
+                            name = fileName.substringBeforeLast('.').replace('_', ' '),
+                            category = PoseSourceCategory.CUSTOM_BLENDER,
+                        ).getOrNull()
+                    }
+                    if (pose != null) loadedPoses.add(pose)
+                }
+            }
+            for (file in assetCatalog.listLocalCustomPoseFiles()) {
+                PoseAndGlbParser.loadPoseFromFile(file)?.let { loadedPoses.add(it) }
+            }
+
+            for (assetPath in assetCatalog.listBundledCustomAnimationFiles()) {
+                runCatching {
+                    val buf = assetCatalog.readAssetBytes(assetPath)
+                    val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                    val fileName = assetPath.substringAfterLast('/')
+                    val parsed = PoseAndGlbParser.parseCustomAnimationsFromBytes(bytes, fileName.substringBeforeLast('.'))
+                    val entries = PoseAndGlbParser.toCustomAnimationEntries(parsed, "b_$fileName", assetPath, null)
+                    entries.forEachIndexed { i, entry ->
+                        loadedAnims.add(entry)
+                        parsedCustomAnimCache[entry.id] = parsed[i]
+                    }
+                }
+            }
+            for (file in assetCatalog.listLocalCustomAnimationFiles()) {
+                runCatching {
+                    val bytes = file.readBytes()
+                    val parsed = PoseAndGlbParser.parseCustomAnimationsFromBytes(bytes, file.nameWithoutExtension)
+                    val entries = PoseAndGlbParser.toCustomAnimationEntries(parsed, "l_${file.nameWithoutExtension}", null, file.absolutePath)
+                    entries.forEachIndexed { i, entry ->
+                        loadedAnims.add(entry)
+                        parsedCustomAnimCache[entry.id] = parsed[i]
+                    }
+                }
+            }
+
+            _uiState.update { st ->
+                st.copy(
+                    customPoses = loadedPoses,
+                    customAnimations = loadedAnims,
+                )
+            }
+        }
+    }
+
+    fun togglePoseMode() {
+        _uiState.update { st ->
+            val entering = !st.playbackConfig.poseModeEnabled
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    poseModeEnabled = entering,
+                    isPlaying = if (entering) false else st.playbackConfig.isPlaying,
+                )
+            )
+        }
+    }
+
+    fun togglePoseDragToRotate() {
+        _uiState.update { st ->
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    poseDragToRotate = !st.playbackConfig.poseDragToRotate
+                )
+            )
+        }
+    }
+
+    fun updateActivePoseGizmoPos(normPos: Pair<Float, Float>?) {
+        if (_uiState.value.activePoseGizmoNormPos != normPos) {
+            _uiState.update { it.copy(activePoseGizmoNormPos = normPos) }
+        }
+    }
+
+    fun selectPoseBoneGroup(group: PoseBoneGroup) {
+        _uiState.update { st ->
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    poseModeEnabled = true,
+                    selectedBoneGroup = group,
+                )
+            )
+        }
+    }
+
+    fun selectSingleBoneByTap(boneName: String) {
+        val group = PoseAndGlbParser.groupForBoneName(boneName)
+        _uiState.update { st ->
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    poseModeEnabled = true,
+                    selectedBoneGroup = group,
+                    selectedSingleBoneName = boneName,
+                )
+            )
+        }
+        showStatusToast("Selected: $boneName (${group.label})")
+    }
+
+    fun getCurrentBoneGroupEuler(): FloatArray {
+        val cfg = _uiState.value.playbackConfig
+        val bones = if (cfg.selectedBoneGroup == PoseBoneGroup.SINGLE_BONE) {
+            listOf(cfg.selectedSingleBoneName)
+        } else {
+            cfg.selectedBoneGroup.boneNames
+        }
+        if (bones.isEmpty()) return floatArrayOf(0f, 0f, 0f)
+        var p = 0f; var y = 0f; var r = 0f
+        var found3 = false
+        for (b in bones) {
+            val v = cfg.boneRotationsDeg[b]
+            if (v != null && v.size == 3) {
+                p += v[0]; y += v[1]; r += v[2]
+                found3 = true
+            }
+        }
+        return if (found3) floatArrayOf(p, y, r) else floatArrayOf(0f, 0f, 0f)
+    }
+
+    fun setBoneGroupRotation(pitchDeg: Float, yawDeg: Float, rollDeg: Float) {
+        val cfg = _uiState.value.playbackConfig
+        val bones = if (cfg.selectedBoneGroup == PoseBoneGroup.SINGLE_BONE) {
+            listOf(cfg.selectedSingleBoneName)
+        } else {
+            cfg.selectedBoneGroup.boneNames
+        }
+        if (bones.isEmpty()) return
+        val updatedMap = cfg.boneRotationsDeg.toMutableMap()
+        val n = bones.size
+        bones.forEachIndexed { idx, bone ->
+            val weight = when (cfg.selectedBoneGroup) {
+                PoseBoneGroup.HEAD_NECK -> if (idx == 0) 0.60f else 0.40f
+                else -> 1f / n.toFloat()
+            }
+            val bp = (pitchDeg * weight).coerceIn(-120f, 120f)
+            val by = (yawDeg * weight).coerceIn(-120f, 120f)
+            val br = (rollDeg * weight).coerceIn(-120f, 120f)
+            if (abs(bp) < 0.1f && abs(by) < 0.1f && abs(br) < 0.1f) {
+                updatedMap.remove(bone)
+            } else {
+                updatedMap[bone] = floatArrayOf(bp, by, br)
+            }
+        }
+        _uiState.update { st ->
+            st.copy(playbackConfig = st.playbackConfig.copy(boneRotationsDeg = updatedMap, activePoseId = null))
+        }
+    }
+
+    fun nudgeBoneDragDelta(pitchDeltaDeg: Float, yawDeltaDeg: Float) {
+        val cur = getCurrentBoneGroupEuler()
+        setBoneGroupRotation(
+            pitchDeg = (cur[0] + pitchDeltaDeg).coerceIn(-115f, 115f),
+            yawDeg = (cur[1] + yawDeltaDeg).coerceIn(-115f, 115f),
+            rollDeg = cur[2],
+        )
+    }
+
+    fun applyTentacleCurlPreset(preset: TentacleCurlPreset) {
+        val presetMap = PoseAndGlbParser.buildTentaclePresetRotations(preset)
+        val cur = _uiState.value.playbackConfig.boneRotationsDeg.toMutableMap()
+        if (preset == TentacleCurlPreset.RESET) {
+            cur.clear()
+        } else {
+            // Clear old tentacle bones before applying fresh tentacle curl preset
+            listOf(
+                PoseBoneGroup.TENTACLE_A,
+                PoseBoneGroup.TENTACLE_B_L,
+                PoseBoneGroup.TENTACLE_B_R,
+                PoseBoneGroup.TENTACLE_C_L,
+                PoseBoneGroup.TENTACLE_C_R,
+                PoseBoneGroup.TENTACLE_D,
+            ).flatMap { it.boneNames }.forEach { cur.remove(it) }
+            cur.putAll(presetMap)
+        }
+        _uiState.update { st ->
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    poseModeEnabled = true,
+                    boneRotationsDeg = cur,
+                    activePoseId = null,
+                )
+            )
+        }
+        showStatusToast("Applied pose preset: ${preset.label}")
+    }
+
+    fun resetCurrentPose() {
+        _uiState.update { st ->
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    boneRotationsDeg = emptyMap(),
+                    activePoseId = null,
+                )
+            )
+        }
+        showStatusToast("Pose reset to base clip")
+    }
+
+    fun mirrorLeftRightPose() {
+        val cur = _uiState.value.playbackConfig.boneRotationsDeg
+        val next = LinkedHashMap<String, FloatArray>(cur.size)
+        for ((bone, arr) in cur) {
+            val swapped = when {
+                bone.endsWith("_l") -> bone.removeSuffix("_l") + "_r"
+                bone.endsWith("_r") -> bone.removeSuffix("_r") + "_l"
+                else -> bone
+            }
+            next[swapped] = if (arr.size == 3) {
+                floatArrayOf(arr[0], -arr[1], -arr[2])
+            } else {
+                arr.copyOf()
+            }
+        }
+        _uiState.update { st ->
+            st.copy(playbackConfig = st.playbackConfig.copy(boneRotationsDeg = next))
+        }
+    }
+
+    fun saveCurrentPose(rawName: String) {
+        val name = rawName.trim().ifBlank {
+            "Pose_${(_uiState.value.customPoses.size + 1)}"
+        }
+        val safeId = "pose_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}"
+        val st = _uiState.value
+        val pose = CustomPoseEntry(
+            id = safeId,
+            name = name,
+            category = PoseSourceCategory.CUSTOM_IN_APP,
+            boneRotationsDeg = st.playbackConfig.boneRotationsDeg.mapValues { (_, v) -> v.copyOf() },
+            eyeExpression = st.playbackConfig.eyeExpression.takeIf { it != PalEyeExpression.AUTO },
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val json = PoseAndGlbParser.serializePoseToJson(pose)
+            File(assetCatalog.customPosesDir, "$safeId.json").writeText(json)
+            refreshCustomPosesAndAnimations()
+            _uiState.update { cur ->
+                cur.copy(playbackConfig = cur.playbackConfig.copy(activePoseId = safeId))
+            }
+            showStatusToast("Saved custom pose: $name")
+        }
+    }
+
+    fun applySavedPose(pose: CustomPoseEntry) {
+        _uiState.update { st ->
+            st.copy(
+                playbackConfig = st.playbackConfig.copy(
+                    poseModeEnabled = true,
+                    isPlaying = false,
+                    boneRotationsDeg = pose.boneRotationsDeg.mapValues { (_, v) -> v.copyOf() },
+                    eyeExpression = pose.eyeExpression ?: st.playbackConfig.eyeExpression,
+                    activePoseId = pose.id,
+                )
+            )
+        }
+        showStatusToast("Applied pose: ${pose.name}")
+    }
+
+    fun deleteCustomPose(pose: CustomPoseEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            assetCatalog.listLocalCustomPoseFiles()
+                .filter { it.nameWithoutExtension == pose.id || it.name.contains(pose.name.replace(' ', '_')) }
+                .forEach { it.delete() }
+            refreshCustomPosesAndAnimations()
+            showStatusToast("Deleted pose ${pose.name}")
+        }
+    }
+
+    fun importCustomPoseGlb(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            assetCatalog.importCustomGlbToFolder(uri, assetCatalog.customPosesDir).onSuccess { file ->
+                val parsed = PoseAndGlbParser.loadPoseFromFile(file)
+                refreshCustomPosesAndAnimations()
+                if (parsed != null) {
+                    applySavedPose(parsed)
+                } else {
+                    showStatusToast("Imported ${file.name} (no named bone rotations detected)")
+                }
+            }.onFailure { err ->
+                showStatusToast(err.message ?: "Failed to import pose GLB")
+            }
+        }
+    }
+
+    fun importCustomAnimationGlb(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            assetCatalog.importCustomGlbToFolder(uri, assetCatalog.customAnimationsDir).onSuccess { file ->
+                val bytes = file.readBytes()
+                val parsed = PoseAndGlbParser.parseCustomAnimationsFromBytes(bytes, file.nameWithoutExtension)
+                refreshCustomPosesAndAnimations()
+                if (parsed.isNotEmpty()) {
+                    val firstId = "custom_l_${file.nameWithoutExtension}_0_${parsed.first().name}"
+                    parsedCustomAnimCache[firstId] = parsed.first()
+                    _uiState.update { st ->
+                        st.copy(
+                            activeCustomParsedAnim = parsed.first(),
+                            playbackConfig = st.playbackConfig.copy(
+                                activeCustomAnimationId = firstId,
+                                poseModeEnabled = false,
+                                isPlaying = true,
+                                loopEnabled = true,
+                            ),
+                        )
+                    }
+                    showStatusToast("Loaded custom animation: ${parsed.first().name}")
+                } else {
+                    showStatusToast("Saved ${file.name} (no skeletal animation channels found)")
+                }
+            }.onFailure { err ->
+                showStatusToast(err.message ?: "Failed to import custom animation GLB")
+            }
+        }
+    }
+
+    fun selectCustomAnimation(entry: CustomAnimationEntry?) {
+        if (entry == null) {
+            _uiState.update { st ->
+                st.copy(
+                    activeCustomParsedAnim = null,
+                    playbackConfig = st.playbackConfig.copy(activeCustomAnimationId = null),
+                )
+            }
+            return
+        }
+        val parsed = parsedCustomAnimCache[entry.id]
+        if (parsed != null) {
+            _uiState.update { st ->
+                st.copy(
+                    activeCustomParsedAnim = parsed,
+                    playbackConfig = st.playbackConfig.copy(
+                        activeCustomAnimationId = entry.id,
+                        poseModeEnabled = false,
+                        isPlaying = true,
+                        loopEnabled = true,
+                        manualNormalizedTime = null,
+                    ),
+                )
+            }
+            showStatusToast("Playing Custom Anim: ${entry.name}")
+        }
     }
 
     fun dismissToast() {

@@ -3,8 +3,11 @@ package com.example.pet_gloopie.assets
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.pet_gloopie.model.CustomAnimationEntry
+import com.example.pet_gloopie.model.CustomPoseEntry
 import com.example.pet_gloopie.model.EnvironmentOption
 import com.example.pet_gloopie.model.PalAssetOption
+import com.example.pet_gloopie.model.PoseSourceCategory
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -26,6 +29,16 @@ import java.util.UUID
 class AssetCatalog(private val context: Context) {
 
     private val importedModelsDir: File = File(context.filesDir, "imported_models").apply {
+        mkdirs()
+    }
+
+    /** Dedicated on-device storage for custom user / Blender poses (separate from Palworld native assets). */
+    val customPosesDir: File = File(context.filesDir, "custom_poses").apply {
+        mkdirs()
+    }
+
+    /** Dedicated on-device storage for custom user / Blender animations (separate from Palworld native clips). */
+    val customAnimationsDir: File = File(context.filesDir, "custom_animations").apply {
         mkdirs()
     }
 
@@ -380,6 +393,57 @@ class AssetCatalog(private val context: Context) {
     fun deleteImportedPal(pal: PalAssetOption): Boolean {
         val path = pal.localFilePath ?: return false
         return File(path).delete()
+    }
+
+    fun listBundledCustomPoseFiles(): List<String> {
+        return runCatching {
+            context.assets.list("custom/poses")
+                ?.filter { it.endsWith(".glb", ignoreCase = true) || it.endsWith(".json", ignoreCase = true) }
+                ?.sorted()
+                ?.map { "custom/poses/$it" }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    fun listBundledCustomAnimationFiles(): List<String> {
+        return runCatching {
+            context.assets.list("custom/animations")
+                ?.filter { it.endsWith(".glb", ignoreCase = true) }
+                ?.sorted()
+                ?.map { "custom/animations/$it" }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+
+    fun listLocalCustomPoseFiles(): List<File> {
+        return customPosesDir.listFiles { f ->
+            f.isFile && (f.extension.equals("glb", ignoreCase = true) || f.extension.equals("json", ignoreCase = true))
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    fun listLocalCustomAnimationFiles(): List<File> {
+        return customAnimationsDir.listFiles { f ->
+            f.isFile && f.extension.equals("glb", ignoreCase = true)
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    fun importCustomGlbToFolder(uri: Uri, targetDir: File): Result<File> = runCatching {
+        val resolvedName = queryDisplayName(uri) ?: "custom_${UUID.randomUUID().toString().take(6)}.glb"
+        val cleanBaseName = resolvedName
+            .substringBeforeLast('.')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifBlank { "custom_asset" }
+
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalArgumentException("Could not open selected file URI.")
+
+        require(GlbHeaderValidator.isValidGlb(bytes)) {
+            "Selected file is not a valid binary glTF 2.0 (.glb) file."
+        }
+
+        val destFile = File(targetDir, "$cleanBaseName.glb")
+        destFile.writeBytes(bytes)
+        destFile
     }
 
     private fun queryDisplayName(uri: Uri): String? {

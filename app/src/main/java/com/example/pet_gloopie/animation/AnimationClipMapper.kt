@@ -49,8 +49,10 @@ object AnimationClipMapper {
             "wave", "encount", "greet", "hello", "hi", "emote", "nod", "bow"
         ),
         PetActionState.SPLASH to listOf(
-            "watering", "spa", "splash", "inkjet_loop", "inkjet", "attack", "skill", "burst",
-            "bubble", "water", "aqua", "cast", "far", "farskill", "damage"
+            "watering", "spa", "splash", "bubble", "water", "aqua"
+        ),
+        PetActionState.ATTACK to listOf(
+            "inkjet_loop", "inkjet", "attack", "farskill", "skill", "burst", "cast", "damage"
         ),
         PetActionState.PICKED_UP to listOf(
             "fishingcaught", "carrying_start", "carrying", "transport"
@@ -168,6 +170,7 @@ object AnimationClipMapper {
             PetActionState.PLAY -> listOf(PetActionState.HAPPY, PetActionState.SPLASH, PetActionState.WALK, PetActionState.IDLE)
             PetActionState.WAVE -> listOf(PetActionState.HAPPY, PetActionState.IDLE)
             PetActionState.SPLASH -> listOf(PetActionState.PLAY, PetActionState.HAPPY, PetActionState.IDLE)
+            PetActionState.ATTACK -> listOf(PetActionState.SPLASH, PetActionState.PLAY, PetActionState.IDLE)
             PetActionState.EAT -> listOf(PetActionState.HAPPY, PetActionState.IDLE)
             PetActionState.SLEEP -> listOf(PetActionState.IDLE)
             PetActionState.WALK -> listOf(PetActionState.IDLE)

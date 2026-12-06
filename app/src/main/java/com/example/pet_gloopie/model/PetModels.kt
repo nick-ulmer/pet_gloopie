@@ -99,7 +99,8 @@ enum class PetActionState(
     SLEEP("Sleep / Rest", true),
     PLAY("Play / Dance", false),
     WAVE("Wave / Greet", false),
-    SPLASH("Aqua Splash", false),
+    SPLASH("Pool / Bath", false),
+    ATTACK("Fierce / Skill", false),
     PICKED_UP("Picked Up", true),
 }
 
@@ -114,8 +115,8 @@ enum class PalEyeExpression(
     AUTO("Auto", 0.0f, 0.0f),
     NORMAL("Normal", 0.0f, 0.0f),
     HAPPY("Happy", 0.5f, 0.0f),
-    CALM("Calm", 0.0f, 0.25f),
-    FIERCE("Focused", 0.5f, 0.25f),
+    CALM("Bored", 0.0f, 0.25f),
+    FIERCE("Fierce", 0.5f, 0.25f),
     SLEEPY("Sleepy", 0.0f, 0.50f),
     TEARY("Teary", 0.5f, 0.50f),
     WINK("Wink", 0.0f, 0.75f),
@@ -177,9 +178,9 @@ enum class PetInteraction(
     WAVE("Wave", PetActionState.WAVE, null),
     SPLASH("Pool", PetActionState.SPLASH, "placeholders/prop_sponge_placeholder.glb"),
     PICK_UP("Pick Up", PetActionState.PICKED_UP, null),
-    INKJET("InkJet", PetActionState.SPLASH, null, AnimationSequencePreset.INKJET_COMBO),
+    INKJET("InkJet", PetActionState.ATTACK, null, AnimationSequencePreset.INKJET_COMBO),
     JUMP("Hop!", PetActionState.PLAY, null, AnimationSequencePreset.JUMP_HOP),
-    BONK("Bonk", PetActionState.HAPPY, null),
+    BONK("Bonk", PetActionState.ATTACK, null),
 }
 
 /**
@@ -243,7 +244,115 @@ data class AnimationClipInfo(
     val durationSeconds: Float,
     val suggestedState: PetActionState?,
     val loopByDefault: Boolean,
+    val isCustomClip: Boolean = false,
+    val customClipId: String? = null,
 )
+
+/**
+ * Distinguishes extracted Palworld native files from user/Blender custom assets.
+ */
+enum class PoseSourceCategory(val label: String) {
+    BUILTIN_PRESET("Preset"),
+    CUSTOM_IN_APP("In-App Pose"),
+    CUSTOM_BLENDER("Blender .GLB"),
+}
+
+enum class PoseBoneGroup(val label: String, val boneNames: List<String>) {
+    HEAD_NECK("Head", listOf("head", "neck")),
+    TORSO("Body", listOf("pelvis", "spine_01", "spine_02")),
+    ARM_LEFT("L Arm", listOf("upperarm_l", "lowerarm_l", "hand_l", "finger_l")),
+    ARM_RIGHT("R Arm", listOf("upperarm_r", "lowerarm_r", "hand_r", "finger_r")),
+    EARS("Ears", listOf("ear_01_l", "ear_02_l", "ear_01_r", "ear_02_r")),
+    HAIR("Hair", listOf("hairA_01_l", "hairA_02_l", "hairA_03_l", "hairA_01_r", "hairA_02_r", "hairA_03_r", "hairB_01", "hairB_02", "hairB_03")),
+    TENTACLE_A("Tent A", (1..8).map { "legA_0$it" }),
+    TENTACLE_B_L("Tent B-L", (1..8).map { "legB_0${it}_l" }),
+    TENTACLE_B_R("Tent B-R", (1..8).map { "legB_0${it}_r" }),
+    TENTACLE_C_L("Tent C-L", (1..8).map { "legC_0${it}_l" }),
+    TENTACLE_C_R("Tent C-R", (1..8).map { "legC_0${it}_r" }),
+    TENTACLE_D("Tent D", (1..8).map { "legD_0$it" }),
+    SINGLE_BONE("Joint", emptyList()),
+}
+
+enum class TentacleCurlPreset(val label: String) {
+    RESET("Neutral"),
+    RELAXED_SPLAY("Splay"),
+    CURLY_SWIRL("Swirl"),
+    TIPPY_TOE("Tiptoe"),
+    SWIM_FLUTTER("Swim"),
+    CUDDLE_CURL("Cuddle"),
+    STARFISH("Starfish"),
+}
+
+/**
+ * Saved static pose (in-app posed OR imported from `custom/poses/` `.glb` files).
+ */
+data class CustomPoseEntry(
+    val id: String,
+    val name: String,
+    val category: PoseSourceCategory,
+    val boneRotationsDeg: Map<String, FloatArray>,
+    val eyeExpression: PalEyeExpression? = null,
+    val timestampEpochMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Parsed custom animation clip retargeted from `custom/animations/` `.glb` files (separate from native clips).
+ */
+data class CustomAnimationEntry(
+    val id: String,
+    val name: String,
+    val durationSeconds: Float,
+    val boneCount: Int,
+    val assetPath: String? = null,
+    val localFilePath: String? = null,
+)
+
+enum class CaptureResolutionPreset(
+    val label: String,
+    val baseShortEdgePx: Int,
+    val subtitle: String,
+) {
+    HD_720("720p", 720, "Fast HD"),
+    FHD_1080("1080p", 1088, "Full HD"),
+    QHD_1440("2K", 1440, "Crisp 1440p"),
+    UHD_2160("4K", 2160, "Max 2160p"),
+}
+
+enum class FramingAspectPreset(
+    val label: String,
+    val aspectRatio: Float?, // width / height; null = full viewport
+) {
+    FULL_SCREEN("Full", null),
+    PORTRAIT_9_16("9:16", 9f / 16f),
+    SOCIAL_4_5("4:5", 4f / 5f),
+    SQUARE_1_1("1:1", 1f),
+    LANDSCAPE_16_9("16:9", 16f / 9f),
+}
+
+data class CaptureSettings(
+    val showFramingRect: Boolean = false,
+    val adjustFramingRect: Boolean = false,
+    val aspectPreset: FramingAspectPreset = FramingAspectPreset.FULL_SCREEN,
+    val frameCenterX: Float = 0.5f,
+    val frameCenterY: Float = 0.36f,
+    val frameScale: Float = 0.84f,
+    val resolutionPreset: CaptureResolutionPreset = CaptureResolutionPreset.FHD_1080,
+    val transparentBackground: Boolean = false,
+    val highQualityRender: Boolean = true,
+    val studioRimLight: Boolean = true,
+    val depthOfFieldEnabled: Boolean = false,
+)
+
+enum class AutonomousAiActivity(val label: String) {
+    IDLE_OBSERVE("Observing"),
+    ROAMING("Exploring"),
+    APPROACHING_PLAYER("Approaching You"),
+    GOING_TO_STATION("Walking to Landmark"),
+    BATHING("Bathing"),
+    SLEEPING("Napping"),
+    PLAYING("Playing"),
+    SNACKING("Snacking"),
+}
 
 /**
  * Runtime diagnostics reported by whichever 3D renderer is currently active.
@@ -300,11 +409,18 @@ data class PlaybackConfig(
     val autoFlowToIdle: Boolean = true,
     val eyeExpression: PalEyeExpression = PalEyeExpression.AUTO,
     val autoBlinkEnabled: Boolean = true,
+    val poseModeEnabled: Boolean = false,
+    val poseDragToRotate: Boolean = true,
+    val selectedBoneGroup: PoseBoneGroup = PoseBoneGroup.HEAD_NECK,
+    val selectedSingleBoneName: String = "head",
+    val boneRotationsDeg: Map<String, FloatArray> = emptyMap(),
+    val activeCustomAnimationId: String? = null,
+    val activePoseId: String? = null,
 )
 
 /**
  * Lightweight 60Hz scene state keyframe recorded during live play with zero GPU readback cost,
- * used by the second-pass offline Filament renderer to output smooth constant-FPS MP4 video.
+ * used by the second-pass offline Filament renderer to output smooth constant-FPS MP4/WebP.
  */
 data class RecordedFrameSample(
     val timeSec: Float,
@@ -337,6 +453,8 @@ data class RecordedFrameSample(
     val heldItemAssetPath: String? = null,
     val heldItemMatrix: FloatArray? = null,
     val cameraFovDeg: Double = 42.0,
+    val poseFreezeFrame: Boolean = false,
+    val boneRotationsDeg: Map<String, FloatArray> = emptyMap(),
 )
 
 /** Timestamped SFX cue recorded during Pass 1 so Pass 2 mixes matching audio. */
@@ -345,7 +463,18 @@ data class RecordedAudioCue(
     val assetPath: String,
 )
 
-/** Full timeline captured during Pass 1 video recording for deterministic Pass 2 MP4 render. */
+/** Normalized viewport capture box (`0..1` left..right, top..bottom). */
+data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+) {
+    val widthFrac: Float get() = (right - left).coerceAtLeast(0.05f)
+    val heightFrac: Float get() = (bottom - top).coerceAtLeast(0.05f)
+}
+
+/** Full timeline captured during Pass 1 video recording for deterministic Pass 2 render. */
 data class RecordedTimeline(
     val pal: PalAssetOption,
     val environment: EnvironmentOption?,
@@ -354,9 +483,13 @@ data class RecordedTimeline(
     val samples: List<RecordedFrameSample>,
     val audioCues: List<RecordedAudioCue> = emptyList(),
     val showGrid: Boolean = false,
+    val captureSettings: CaptureSettings = CaptureSettings(),
+    val viewportWidthPx: Int = 1080,
+    val viewportHeightPx: Int = 1920,
+    val cropRect: NormalizedCropRect = NormalizedCropRect(),
 )
 
-/** Metadata for a portrait MP4 video clip recorded from the live 3D surface. */
+/** Metadata for a portrait MP4/WebP video clip recorded from the 3D scene. */
 data class RecordedClip(
     val id: String,
     val filePath: String,
@@ -365,6 +498,7 @@ data class RecordedClip(
     val timestampEpochMs: Long,
     val palName: String,
     val prototypeMode: RendererPrototypeMode,
+    val isTransparentWebp: Boolean = false,
 )
 
 /**

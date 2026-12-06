@@ -22,6 +22,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.pet_gloopie.animation.PoseAndGlbParser
 import com.example.pet_gloopie.assets.AssetCatalog
 import com.example.pet_gloopie.game.SceneLightingProfile
 import com.example.pet_gloopie.model.CameraNavMode
@@ -51,7 +52,9 @@ import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.GestureDetector
 import com.google.android.filament.utils.Manipulator
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
@@ -81,9 +84,15 @@ fun PetWorldFilamentViewport(
     lightingProfile: SceneLightingProfile,
     navController: WorldNavigationController,
     cameraNavMode: CameraNavMode,
+    moodStat: Float = 80f,
+    energyStat: Float = 80f,
+    headLookEnabled: Boolean = true,
+    studioRimLight: Boolean = false,
+    activeCustomAnimation: PoseAndGlbParser.ParsedGlbAnimation? = null,
     isTimelineRecording: Boolean,
     cameraResetNonce: Int,
     onSurfaceReady: (SurfaceView?) -> Unit,
+    onFrameSampleProviderReady: ((() -> RecordedFrameSample?)?) -> Unit = {},
     onModelLoaded: (ModelDiagnostics, List<String>, List<Float>) -> Unit,
     onModelLoadError: (String, String) -> Unit,
     onTapPal: () -> Unit,
@@ -101,6 +110,10 @@ fun PetWorldFilamentViewport(
     val latestActionState by rememberUpdatedState(actionState)
     val latestPropPath by rememberUpdatedState(activePropAssetPath)
     val latestNavMode by rememberUpdatedState(cameraNavMode)
+    val latestMoodStat by rememberUpdatedState(moodStat)
+    val latestEnergyStat by rememberUpdatedState(energyStat)
+    val latestHeadLook by rememberUpdatedState(headLookEnabled)
+    val latestCustomAnim by rememberUpdatedState(activeCustomAnimation)
     val latestIsRecording by rememberUpdatedState(isTimelineRecording)
     val latestOnTapPal by rememberUpdatedState(onTapPal)
     val latestOnTapStation by rememberUpdatedState(onTapWorldStation)
@@ -137,7 +150,7 @@ fun PetWorldFilamentViewport(
         // so Gloopie and the diorama sit in the clear upper-middle area above the bottom HUD.
         val manipulator = Manipulator.Builder()
             .targetPosition(0f, 0.25f, 0f)
-            .orbitHomePosition(0.45f, 2.35f, 5.80f)
+            .orbitHomePosition(0.25f, 2.65f, 6.95f)
             .orbitSpeed(0.008f, 0.008f)
             .zoomSpeed(0.04f)
             .build(Manipulator.Mode.ORBIT)
@@ -175,7 +188,7 @@ fun PetWorldFilamentViewport(
                 view.viewport = Viewport(0, 0, width, height)
                 manipulator.setViewport(width, height)
                 val aspect = width.toDouble() / height.coerceAtLeast(1).toDouble()
-                camera.setProjection(42.0, aspect, 0.08, 120.0, Camera.Fov.VERTICAL)
+                camera.setProjection(46.0, aspect, 0.08, 120.0, Camera.Fov.VERTICAL)
             }
         }
         uiHelper.attachTo(surfaceView)
@@ -195,6 +208,9 @@ fun PetWorldFilamentViewport(
         )
         worldState.value = holder
         onSurfaceReady(surfaceView)
+        onFrameSampleProviderReady {
+            if (holder.isDestroyed) null else holder.lastCapturedSample
+        }
 
         var downX = 0f
         var downY = 0f
@@ -232,7 +248,7 @@ fun PetWorldFilamentViewport(
                             tapY = tapY,
                             viewWidth = surfaceView.width,
                             viewHeight = surfaceView.height,
-                            fovVerticalDeg = 42.0,
+                            fovVerticalDeg = 46.0,
                             eye = currentEye,
                             center = currentCenter,
                             up = currentUp,
@@ -335,6 +351,10 @@ fun PetWorldFilamentViewport(
                     navController = navController,
                     navMode = latestNavMode,
                     activePropPath = latestPropPath,
+                    moodStat = latestMoodStat,
+                    energyStat = latestEnergyStat,
+                    headLookEnabled = latestHeadLook,
+                    customAnim = latestCustomAnim,
                     cameraEye = currentEye,
                     cameraCenter = currentCenter,
                     cameraUp = currentUp,
@@ -369,6 +389,7 @@ fun PetWorldFilamentViewport(
 
         onDispose {
             navController.onSurfaceTap = null
+            onFrameSampleProviderReady(null)
             onSurfaceReady(null)
             holder.markDestroyed()
             lifecycleOwner.lifecycle.removeObserver(observer)
@@ -410,11 +431,12 @@ fun PetWorldFilamentViewport(
         runCatching { holder.manipulator.jumpToBookmark(holder.manipulator.homeBookmark) }
     }
 
-    // Apply day/night lighting profile changes
-    LaunchedEffect(worldState.value, lightingProfile) {
+    // Apply day/night lighting & Studio rim highlight changes
+    LaunchedEffect(worldState.value, lightingProfile, studioRimLight) {
         val holder = worldState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         holder.lightRig.applyProfile(lightingProfile)
+        holder.lightRig.setStudioRimEnabled(studioRimLight)
     }
 
     // Swap environment diorama .glb whenever environment changes
@@ -634,7 +656,15 @@ private class PetWorldEngineHolder(
     private var crossFadeElapsedSec = 0f
     private var worldClockSec = 0f
     private var recordClockSec = 0f
+    private var customAnimClockSec = 0f
+    private var lastCustomAnimName: String? = null
+    private var smoothHeadYawDeg = 0f
+    private var smoothHeadPitchDeg = 0f
     private var finishedNotifiedForCurrentPlay = false
+
+    @Volatile
+    var lastCapturedSample: RecordedFrameSample? = null
+        private set
 
     fun markDestroyed() {
         isDestroyed = true
@@ -831,6 +861,10 @@ private class PetWorldEngineHolder(
         navController: WorldNavigationController,
         navMode: CameraNavMode,
         activePropPath: String?,
+        moodStat: Float,
+        energyStat: Float,
+        headLookEnabled: Boolean,
+        customAnim: PoseAndGlbParser.ParsedGlbAnimation?,
         cameraEye: DoubleArray,
         cameraCenter: DoubleArray,
         cameraUp: DoubleArray,
@@ -953,13 +987,67 @@ private class PetWorldEngineHolder(
                 if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f) {
                     crossFadeElapsedSec += dtSec
                     if (crossFadeElapsedSec < cfg.crossFadeDurationSec) {
+                        val prevDur = animator.getAnimationDuration(previousClipIndex).coerceAtLeast(0.05f)
+                        previousClipTimeSec = (previousClipTimeSec + dtSec * cfg.playbackSpeed) % prevDur
                         crossFadeAlpha = (crossFadeElapsedSec / cfg.crossFadeDurationSec).coerceIn(0f, 1f)
                         animator.applyCrossFade(previousClipIndex, previousClipTimeSec, crossFadeAlpha)
                     } else {
                         previousClipIndex = -1
                     }
                 }
+            }
 
+            // Compute subtle smooth head look-at ONLY when standing calmly in Idle (never sideways during walks/actions)
+            var targetHeadYaw = 0f
+            var targetHeadPitch = 0f
+            val canLookAt = headLookEnabled &&
+                actionState == PetActionState.IDLE &&
+                !navController.palWalkingToTarget
+            if (canLookAt) {
+                val lookTargetX: Float
+                val lookTargetY: Float
+                val lookTargetZ: Float
+                val maxLookDist: Float
+                if (navMode != CameraNavMode.ORBIT) {
+                    lookTargetX = navController.playerX
+                    lookTargetY = if (navController.heldWorldItem != null) 0.96f else 1.08f
+                    lookTargetZ = navController.playerZ
+                    maxLookDist = 5.2f
+                } else {
+                    lookTargetX = cameraEye[0].toFloat()
+                    lookTargetY = cameraEye[1].toFloat()
+                    lookTargetZ = cameraEye[2].toFloat()
+                    maxLookDist = 6.8f
+                }
+                val dxLook = lookTargetX - palWorldX
+                val dzLook = lookTargetZ - palWorldZ
+                val horizDist = hypot(dxLook, dzLook)
+                if (horizDist in 0.45f..maxLookDist) {
+                    val worldTargetYawDeg = Math.toDegrees(atan2(dxLook.toDouble(), dzLook.toDouble())).toFloat()
+                    val relYaw = ((worldTargetYawDeg - palYaw + 540f) % 360f) - 180f
+                    if (abs(relYaw) <= 45f) {
+                        targetHeadYaw = (relYaw * 0.65f).coerceIn(-18f, 18f)
+                        val dyLook = lookTargetY - (palWorldY + 0.72f)
+                        val rawPitch = Math.toDegrees(atan2(dyLook.toDouble(), horizDist.toDouble())).toFloat()
+                        targetHeadPitch = (-rawPitch * 0.65f).coerceIn(-10f, 10f)
+                    }
+                }
+            }
+            val headLerpRate = if (canLookAt) 4.5f else 10.5f
+            val headLerp = (dtSec * headLerpRate).coerceIn(0.02f, 1f)
+            smoothHeadYawDeg += (targetHeadYaw - smoothHeadYawDeg) * headLerp
+            smoothHeadPitchDeg += (targetHeadPitch - smoothHeadPitchDeg) * headLerp
+
+            // Keep Pet World strictly free of Studio pose/tentacle overrides; apply only gentle Idle head look-at.
+            lastCustomAnimName = null
+            PoseAndGlbParser.applyBoneOverrides(
+                engine = engine,
+                asset = asset,
+                boneOverrides = emptyMap(),
+                headLookYawDeg = smoothHeadYawDeg,
+                headLookPitchDeg = smoothHeadPitchDeg,
+            )
+            if (count > 0 || asset.instance.skinCount > 0) {
                 animator.updateBoneMatrices()
             }
 
@@ -968,6 +1056,8 @@ private class PetWorldEngineHolder(
                 overrideExpression = cfg.eyeExpression,
                 autoBlinkEnabled = cfg.autoBlinkEnabled,
                 clockSec = worldClockSec,
+                moodStat = moodStat,
+                energyStat = energyStat,
             )
             val showBrows = FilamentLightingHelper.shouldShowBrows(effectiveExpr)
             hideBrowsSample = !showBrows
@@ -1204,9 +1294,14 @@ private class PetWorldEngineHolder(
             }
         }
 
-        if (!captureSample) return null
-        return RecordedFrameSample(
-            timeSec = recordClockSec,
+        val boneSnapshot = linkedMapOf<String, FloatArray>()
+        if (abs(smoothHeadYawDeg) > 0.1f || abs(smoothHeadPitchDeg) > 0.1f) {
+            boneSnapshot["neck"] = floatArrayOf(smoothHeadPitchDeg * 0.42f, smoothHeadYawDeg * 0.42f, 0f)
+            boneSnapshot["head"] = floatArrayOf(smoothHeadPitchDeg * 0.58f, smoothHeadYawDeg * 0.58f, 0f)
+        }
+
+        val builtSample = RecordedFrameSample(
+            timeSec = if (captureSample) recordClockSec else 0f,
             palX = palWorldX,
             palY = palWorldY,
             palZ = palWorldZ,
@@ -1234,8 +1329,11 @@ private class PetWorldEngineHolder(
             buddyAvatarMatrix = outBuddyAvatarMatrix,
             heldItemAssetPath = outHeldItemPath,
             heldItemMatrix = outHeldItemMatrix,
-            cameraFovDeg = 42.0,
+            cameraFovDeg = 46.0,
+            boneRotationsDeg = boneSnapshot,
         )
+        lastCapturedSample = builtSample
+        return if (captureSample) builtSample else null
     }
 
     private fun computeHeldCameraMatrix(

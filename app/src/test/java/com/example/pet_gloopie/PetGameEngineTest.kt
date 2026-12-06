@@ -117,6 +117,39 @@ class PetGameEngineTest {
             ),
         )
         assertEquals("Bread", PetInteraction.CAKE.label)
+        assertEquals("Fierce", PalEyeExpression.FIERCE.label)
+        assertEquals("Bored", PalEyeExpression.CALM.label)
+
+        // Pool bathing uses Happy eyes; InkJet / Fierce skills use Fierce eyes
+        assertEquals(
+            PalEyeExpression.HAPPY,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.SPLASH,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = false,
+                clockSec = 1.0f,
+            ),
+        )
+        assertEquals(
+            PalEyeExpression.FIERCE,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.ATTACK,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = false,
+                clockSec = 1.0f,
+            ),
+        )
+        assertEquals(
+            PalEyeExpression.CALM,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.IDLE,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = false,
+                clockSec = 1.0f,
+                moodStat = 20f,
+                energyStat = 80f,
+            ),
+        )
     }
 
     @Test

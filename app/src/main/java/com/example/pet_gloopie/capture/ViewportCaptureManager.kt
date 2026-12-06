@@ -111,23 +111,27 @@ class ViewportCaptureManager(private val context: Context) {
     }
 
     /**
-     * Lists saved portrait MP4 clips inside app-private storage, newest first.
+     * Lists saved clips (H.264 MP4 and Transparent Animated WebP) inside app-private storage, newest first.
      */
     fun loadSavedRecordings(): List<RecordedClip> {
         return recordingsDir
             .listFiles { file ->
-                file.isFile && file.extension.equals("mp4", ignoreCase = true) && file.length() > 1024L
+                file.isFile &&
+                    (file.extension.equals("mp4", ignoreCase = true) || file.extension.equals("webp", ignoreCase = true)) &&
+                    file.length() > 1024L
             }
             ?.sortedByDescending { it.lastModified() }
             ?.map { file ->
+                val isWebp = file.extension.equals("webp", ignoreCase = true)
                 RecordedClip(
                     id = file.nameWithoutExtension,
                     filePath = file.absolutePath,
                     fileName = file.name,
-                    durationSec = readDurationSec(file),
+                    durationSec = if (isWebp) 2 else readDurationSec(file),
                     timestampEpochMs = file.lastModified(),
                     palName = file.nameWithoutExtension.substringBefore("_").ifBlank { "Gloopie" },
                     prototypeMode = RendererPrototypeMode.PET_WORLD,
+                    isTransparentWebp = isWebp,
                 )
             }
             ?: emptyList()
@@ -424,7 +428,7 @@ class ViewportCaptureManager(private val context: Context) {
         }
 
         if (exportToGallery && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportMp4ToMediaStore(session.outputFile)
+            exportFileToMediaStore(session.outputFile, "video/mp4", "${Environment.DIRECTORY_MOVIES}/GloopiePet")
         }
 
         val elapsedSec = ((System.currentTimeMillis() - session.startTimeMs + 500L) / 1000L)
@@ -454,22 +458,28 @@ class ViewportCaptureManager(private val context: Context) {
         runCatching { session.outputFile.delete() }
     }
 
-    private fun exportMp4ToMediaStore(file: File) {
+    private fun exportFileToMediaStore(file: File, mimeType: String, relativeDir: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val isImage = mimeType.startsWith("image/")
+        val collection = if (isImage) {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/GloopiePet")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return
+        val uri = resolver.insert(collection, values) ?: return
         runCatching {
             resolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { input -> input.copyTo(out) }
             }
             values.clear()
-            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
         }.onFailure {
             resolver.delete(uri, null, null)
@@ -481,8 +491,33 @@ class ViewportCaptureManager(private val context: Context) {
     }
 
     /**
-     * Renders a recorded timeline offline using an isolated headless Filament SwapChain +
-     * `Renderer.readPixels` -> `MediaCodec` + `MediaMuxer` for constant 30 FPS portrait MP4 output.
+     * Renders a single high-resolution (`720p..4K`, opaque or RGBA alpha-transparent) snapshot PNG
+     * cleanly offscreen with exact framing-rect sub-frustum projection, MSAA, and SSAO.
+     */
+    suspend fun renderOfflineSnapshot(
+        assetCatalog: AssetCatalog,
+        timeline: RecordedTimeline,
+        prototypeMode: RendererPrototypeMode,
+        exportToGallery: Boolean = true,
+    ): Result<CapturedSnapshot> = runCatching {
+        val renderer = OfflineVideoRenderer(assetCatalog)
+        val bitmap = renderer.renderSnapshotBitmap(timeline).getOrThrow()
+        try {
+            persistBitmap(
+                bitmap = bitmap,
+                palName = timeline.pal.displayName,
+                prototypeMode = prototypeMode,
+                exportToGallery = exportToGallery,
+            ).getOrThrow()
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /**
+     * Renders a recorded timeline offline via headless Filament SwapChain:
+     * - Opaque mode -> constant `30 FPS` H.264 + AAC `.mp4` (up to device-supported 4K) into `Movies/GloopiePet`
+     * - Transparent BG mode -> `20 FPS` RGBA Animated `.webp` with true alpha channel into `Pictures/GloopiePet`
      */
     suspend fun renderOfflineTimelineToMp4(
         assetCatalog: AssetCatalog,
@@ -493,17 +528,29 @@ class ViewportCaptureManager(private val context: Context) {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
         val safePal = timeline.pal.displayName.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val outFile = File(recordingsDir, "${safePal}_HD_$stamp.mp4")
-
+        val isAlphaWebp = timeline.captureSettings.transparentBackground
         val renderer = OfflineVideoRenderer(assetCatalog)
-        val durationSec = renderer.renderTimelineToMp4(timeline, outFile, onProgress).getOrThrow()
 
-        if (!outFile.exists() || outFile.length() <= 1024L) {
+        val outFile: File
+        val durationSec: Int
+        if (isAlphaWebp) {
+            outFile = File(recordingsDir, "${safePal}_Alpha_$stamp.webp")
+            durationSec = renderer.renderTimelineToAnimatedWebp(timeline, outFile, onProgress).getOrThrow()
+        } else {
+            outFile = File(recordingsDir, "${safePal}_HD_$stamp.mp4")
+            durationSec = renderer.renderTimelineToMp4(timeline, outFile, onProgress).getOrThrow()
+        }
+
+        if (!outFile.exists() || outFile.length() <= 512L) {
             runCatching { outFile.delete() }
-            throw IllegalStateException("Rendered MP4 output was empty.")
+            throw IllegalStateException("Rendered output was empty.")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportMp4ToMediaStore(outFile)
+            if (isAlphaWebp) {
+                exportFileToMediaStore(outFile, "image/webp", "${Environment.DIRECTORY_PICTURES}/GloopiePet")
+            } else {
+                exportFileToMediaStore(outFile, "video/mp4", "${Environment.DIRECTORY_MOVIES}/GloopiePet")
+            }
         }
         RecordedClip(
             id = UUID.randomUUID().toString(),
@@ -513,6 +560,7 @@ class ViewportCaptureManager(private val context: Context) {
             timestampEpochMs = now,
             palName = timeline.pal.displayName,
             prototypeMode = prototypeMode,
+            isTransparentWebp = isAlphaWebp,
         )
     }
 }
