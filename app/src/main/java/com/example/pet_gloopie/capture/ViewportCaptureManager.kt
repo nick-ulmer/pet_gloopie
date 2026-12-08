@@ -1,5 +1,6 @@
 package com.example.pet_gloopie.capture
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -15,8 +16,7 @@ import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import com.example.pet_gloopie.assets.AssetCatalog
-import com.example.pet_gloopie.model.CapturedSnapshot
-import com.example.pet_gloopie.model.RecordedClip
+import com.example.pet_gloopie.model.ExportedMediaInfo
 import com.example.pet_gloopie.model.RecordedTimeline
 import com.example.pet_gloopie.model.RendererPrototypeMode
 import com.example.pet_gloopie.render.OfflineVideoRenderer
@@ -25,24 +25,23 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Video/Photo capture pipeline capabilities exposed in the Capture sheet.
+ * Video/Photo capture pipeline capabilities described in the Capture settings sheet.
  */
 enum class RecordingPipelineOption(
     val title: String,
     val description: String,
 ) {
     PIXEL_COPY_SNAPSHOT(
-        title = "3D Snapshot (Active Now)",
-        description = "Uses Android PixelCopy on Filament's SurfaceView to capture crisp ARGB PNGs.",
+        title = "3D Snapshot -> DCIM/GloopiePet/PNG",
+        description = "High-resolution offscreen render or hardware PixelCopy exported straight into DCIM/GloopiePet/PNG.",
     ),
     MEDIA_RECORDER_SURFACE(
-        title = "Two-Pass HD Offline Recorder (Active Now)",
-        description = "Captures zero-lag 60Hz scene keyframes live, then renders deterministic 30 FPS H.264 MP4 offscreen into Movies/GloopiePet.",
+        title = "Two-Pass HD Offline Recorder -> DCIM/GloopiePet/MP4",
+        description = "Captures zero-lag 60Hz scene keyframes live, renders deterministic 30 FPS H.264 MP4 (or Alpha WebP into WebP/), and leaves zero app-private duplicates.",
     ),
     MEDIA_PROJECTION_SCREEN(
         title = "Full Portrait Screen + HUD (Future)",
@@ -51,30 +50,29 @@ enum class RecordingPipelineOption(
 }
 
 /**
- * Handles capturing still frames from Android [SurfaceView] instances used by Filament & SceneView.
- *
- * Why `PixelCopy` is necessary:
- * Standard Android `View.draw(canvas)` cannot capture a `SurfaceView` because OpenGL/Vulkan
- * renders directly to a dedicated hardware compositor layer behind the app window.
- * `PixelCopy.request(surfaceView, ...)` (available since API 24; our `minSdk` is 26) asks
- * SurfaceFlinger/hardware composer to copy the live 3D surface safely into a [Bitmap].
+ * Handles capturing high-resolution PNG snapshots, constant-FPS MP4 videos, and RGBA Animated
+ * WebP cutouts directly into public `DCIM/GloopiePet/{PNG,MP4,WebP}/` folders with zero
+ * permanent app-internal duplicate copies.
  */
 class ViewportCaptureManager(private val context: Context) {
 
-    private val capturesDir: File = File(context.filesDir, "captures").apply {
-        mkdirs()
+    companion object {
+        const val REL_DIR_PNG = "DCIM/GloopiePet/PNG"
+        const val REL_DIR_MP4 = "DCIM/GloopiePet/MP4"
+        const val REL_DIR_WEBP = "DCIM/GloopiePet/WebP"
+        private const val CAPTURE_PREFS = "gloopie_capture_prefs"
+        private const val KEY_DCIM_MIGRATED = "dcim_migration_v1"
     }
 
-    private val recordingsDir: File = File(context.filesDir, "recordings").apply {
+    private val tempRenderDir: File = File(context.cacheDir, "gloopie_render_tmp").apply {
         mkdirs()
     }
 
     private class ActiveRecordingSession(
         val mediaRecorder: MediaRecorder,
         val recorderSurface: Surface,
-        val outputFile: File,
+        val tempOutputFile: File,
         val palName: String,
-        val prototypeMode: RendererPrototypeMode,
         val handlerThread: HandlerThread,
         val handler: Handler,
         val frameBitmap: Bitmap,
@@ -91,50 +89,90 @@ class ViewportCaptureManager(private val context: Context) {
     fun isRecording(): Boolean = activeRecording != null
 
     /**
-     * Lists saved snapshots inside app-private storage, newest first.
+     * Purges any legacy hidden copies inside `filesDir/captures` & `filesDir/recordings` and runs
+     * a one-time MediaStore migration of previous exports from `Pictures/GloopiePet` and
+     * `Movies/GloopiePet` into `DCIM/GloopiePet/{PNG,MP4,WebP}/`.
      */
-    fun loadSavedSnapshots(): List<CapturedSnapshot> {
-        return capturesDir
-            .listFiles { file -> file.isFile && file.extension.equals("png", ignoreCase = true) }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { file ->
-                CapturedSnapshot(
-                    id = file.nameWithoutExtension,
-                    filePath = file.absolutePath,
-                    fileName = file.name,
-                    timestampEpochMs = file.lastModified(),
-                    palName = file.nameWithoutExtension.substringBefore("_").ifBlank { "Gloopie" },
-                    prototypeMode = RendererPrototypeMode.PET_WORLD,
-                )
+    fun migrateLegacyExportsAndPurgeAppPrivate() {
+        runCatching { File(context.filesDir, "captures").deleteRecursively() }
+        runCatching { File(context.filesDir, "recordings").deleteRecursively() }
+        runCatching {
+            tempRenderDir.listFiles()?.forEach { file ->
+                if (System.currentTimeMillis() - file.lastModified() > 60_000L) {
+                    file.delete()
+                }
             }
-            ?: emptyList()
-    }
+        }
 
-    /**
-     * Lists saved clips (H.264 MP4 and Transparent Animated WebP) inside app-private storage, newest first.
-     */
-    fun loadSavedRecordings(): List<RecordedClip> {
-        return recordingsDir
-            .listFiles { file ->
-                file.isFile &&
-                    (file.extension.equals("mp4", ignoreCase = true) || file.extension.equals("webp", ignoreCase = true)) &&
-                    file.length() > 1024L
-            }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { file ->
-                val isWebp = file.extension.equals("webp", ignoreCase = true)
-                RecordedClip(
-                    id = file.nameWithoutExtension,
-                    filePath = file.absolutePath,
-                    fileName = file.name,
-                    durationSec = if (isWebp) 2 else readDurationSec(file),
-                    timestampEpochMs = file.lastModified(),
-                    palName = file.nameWithoutExtension.substringBefore("_").ifBlank { "Gloopie" },
-                    prototypeMode = RendererPrototypeMode.PET_WORLD,
-                    isTransparentWebp = isWebp,
+        val prefs = context.getSharedPreferences(CAPTURE_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_DCIM_MIGRATED, false)) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+
+            // Migrate previous Pictures/GloopiePet PNGs & WebPs -> DCIM/GloopiePet/{PNG,WebP}
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Images.Media._ID,
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.MIME_TYPE,
+                    MediaStore.Images.Media.RELATIVE_PATH,
                 )
+                resolver.query(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf("%Pictures/GloopiePet%"),
+                    null,
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol).orEmpty()
+                        val mime = cursor.getString(mimeCol).orEmpty()
+                        val isWebp = name.endsWith(".webp", ignoreCase = true) || mime.equals("image/webp", ignoreCase = true)
+                        val targetRel = if (isWebp) REL_DIR_WEBP else REL_DIR_PNG
+                        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                        runCatching {
+                            val cv = ContentValues().apply {
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, targetRel)
+                            }
+                            resolver.update(uri, cv, null, null)
+                        }
+                    }
+                }
             }
-            ?: emptyList()
+
+            // Migrate previous Movies/GloopiePet MP4s -> DCIM/GloopiePet/MP4
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.Video.Media._ID,
+                    MediaStore.Video.Media.RELATIVE_PATH,
+                )
+                resolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    projection,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf("%Movies/GloopiePet%"),
+                    null,
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                        runCatching {
+                            val cv = ContentValues().apply {
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, REL_DIR_MP4)
+                            }
+                            resolver.update(uri, cv, null, null)
+                        }
+                    }
+                }
+            }
+        }
+        prefs.edit().putBoolean(KEY_DCIM_MIGRATED, true).apply()
     }
 
     private fun readDurationSec(file: File): Int {
@@ -151,15 +189,13 @@ class ViewportCaptureManager(private val context: Context) {
     }
 
     /**
-     * Captures the live 3D [SurfaceView], saves a PNG to app storage, and optionally exports
-     * a copy into the public `Pictures/GloopiePet` MediaStore folder on Android 10+ (API 29+).
+     * Captures the live 3D [SurfaceView] via `PixelCopy` and exports the PNG straight into
+     * `DCIM/GloopiePet/PNG` without keeping an app-private copy.
      */
     fun captureSurfaceSnapshot(
         surfaceView: SurfaceView,
         palName: String,
-        prototypeMode: RendererPrototypeMode,
-        exportToGallery: Boolean = true,
-        onResult: (Result<CapturedSnapshot>) -> Unit,
+        onResult: (Result<ExportedMediaInfo>) -> Unit,
     ) {
         val width = surfaceView.width
         val height = surfaceView.height
@@ -177,7 +213,7 @@ class ViewportCaptureManager(private val context: Context) {
                 bitmap,
                 { copyResult ->
                     if (copyResult == PixelCopy.SUCCESS) {
-                        val saved = persistBitmap(bitmap, palName, prototypeMode, exportToGallery)
+                        val saved = exportBitmapDirectlyToDcim(bitmap, palName)
                         bitmap.recycle()
                         onResult(saved)
                     } else {
@@ -197,76 +233,56 @@ class ViewportCaptureManager(private val context: Context) {
         }
     }
 
-    private fun persistBitmap(
+    private fun exportBitmapDirectlyToDcim(
         bitmap: Bitmap,
         palName: String,
-        prototypeMode: RendererPrototypeMode,
-        exportToGallery: Boolean,
-    ): Result<CapturedSnapshot> = runCatching {
+    ): Result<ExportedMediaInfo> = runCatching {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
         val safePal = palName.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val fileName = "${safePal}_$stamp.png"
-        val outFile = File(capturesDir, fileName)
 
-        FileOutputStream(outFile).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
-        }
-
-        if (exportToGallery && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportPngToMediaStore(bitmap, fileName)
-        }
-
-        CapturedSnapshot(
-            id = UUID.randomUUID().toString(),
-            filePath = outFile.absolutePath,
-            fileName = fileName,
-            timestampEpochMs = now,
-            palName = palName,
-            prototypeMode = prototypeMode,
-        )
-    }
-
-    private fun exportPngToMediaStore(bitmap: Bitmap, fileName: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/GloopiePet")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        runCatching {
-            resolver.openOutputStream(uri)?.use { out ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, REL_DIR_PNG)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Failed to create MediaStore entry in $REL_DIR_PNG")
+            runCatching {
+                resolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                } ?: throw IllegalStateException("Unable to open output stream for $fileName")
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }.onFailure { err ->
+                resolver.delete(uri, null, null)
+                throw err
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+                "GloopiePet/PNG",
+            ).apply { mkdirs() }
+            FileOutputStream(File(dir, fileName)).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }.onFailure {
-            resolver.delete(uri, null, null)
         }
-    }
 
-    fun deleteSnapshot(snapshot: CapturedSnapshot): Boolean {
-        return File(snapshot.filePath).delete()
+        ExportedMediaInfo(fileName = fileName, relativeFolder = REL_DIR_PNG)
     }
 
     /**
-     * Starts HUD-free portrait H.264 MP4 recording of [surfaceView].
-     *
-     * Architecture note (important for Filament stability):
-     * Passing `MediaRecorder.getSurface()` directly as a Filament `SwapChain` target can trip
-     * hardware encoder `EGL_TIMESTAMPS_ANDROID` / `getFrameTimestamps` failures on Snapdragon devices.
-     * Instead, we pump frames with `PixelCopy.request(surfaceView, ...)` on a dedicated worker thread
-     * and blit onto `recorderSurface.lockHardwareCanvas()`, making recording uniform across all 3
-     * prototypes (`Pet World`, `Filament Studio`, and `SceneView`) with zero permission prompts.
+     * Starts HUD-free portrait H.264 MP4 recording of [surfaceView] (used by SceneView fallback).
      */
     fun startSurfaceRecording(
         surfaceView: SurfaceView,
         palName: String,
-        prototypeMode: RendererPrototypeMode,
         onElapsedSeconds: (Int) -> Unit,
         onError: (Throwable) -> Unit,
     ): Result<Unit> = runCatching {
@@ -286,7 +302,7 @@ class ViewportCaptureManager(private val context: Context) {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
         val safePal = palName.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val outFile = File(recordingsDir, "${safePal}_$stamp.mp4")
+        val tempFile = File(tempRenderDir, "${safePal}_$stamp.mp4")
 
         val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(context)
@@ -301,7 +317,7 @@ class ViewportCaptureManager(private val context: Context) {
         recorder.setVideoSize(targetWidth, targetHeight)
         recorder.setVideoFrameRate(24)
         recorder.setVideoEncodingBitRate(6_000_000)
-        recorder.setOutputFile(outFile.absolutePath)
+        recorder.setOutputFile(tempFile.absolutePath)
         recorder.prepare()
 
         val recorderSurface = recorder.surface
@@ -315,9 +331,8 @@ class ViewportCaptureManager(private val context: Context) {
         val session = ActiveRecordingSession(
             mediaRecorder = recorder,
             recorderSurface = recorderSurface,
-            outputFile = outFile,
+            tempOutputFile = tempFile,
             palName = palName,
-            prototypeMode = prototypeMode,
             handlerThread = thread,
             handler = workerHandler,
             frameBitmap = frameBitmap,
@@ -330,12 +345,8 @@ class ViewportCaptureManager(private val context: Context) {
                 if (session.isStopping.get() || activeRecording !== session) return
                 workerHandler.postDelayed(this, 42L)
 
-                if (!surfaceView.isAttachedToWindow || !surfaceView.holder.surface.isValid) {
-                    return
-                }
-                if (!session.copyInFlight.compareAndSet(false, true)) {
-                    return
-                }
+                if (!surfaceView.isAttachedToWindow || !surfaceView.holder.surface.isValid) return
+                if (!session.copyInFlight.compareAndSet(false, true)) return
 
                 try {
                     PixelCopy.request(
@@ -381,23 +392,21 @@ class ViewportCaptureManager(private val context: Context) {
     }
 
     /**
-     * Stops active recording (must be called off main UI thread if waiting for in-flight frame),
-     * finalizes the MP4 file, and exports a copy to `Movies/GloopiePet` on Android 10+.
+     * Finalizes active surface recording, exports straight to `DCIM/GloopiePet/MP4`, and deletes
+     * the temporary cache file immediately.
      */
-    fun stopSurfaceRecording(exportToGallery: Boolean = true): Result<RecordedClip> = runCatching {
+    fun stopSurfaceRecording(): Result<ExportedMediaInfo> = runCatching {
         val session = activeRecording
             ?: throw IllegalStateException("No active video recording to stop.")
         activeRecording = null
         session.isStopping.set(true)
 
-        // Wait briefly for any in-flight PixelCopy frame blit to release lockHardwareCanvas
         var waitMs = 0
         while (session.copyInFlight.get() && waitMs < 250) {
             Thread.sleep(10L)
             waitMs += 10
         }
 
-        // Ensure at least one frame was pushed so MediaRecorder.stop() doesn't throw on ultra-short clips
         if (session.framesWritten.get() == 0) {
             runCatching {
                 val canvas = session.recorderSurface.lockHardwareCanvas()
@@ -422,28 +431,22 @@ class ViewportCaptureManager(private val context: Context) {
             runCatching { session.frameBitmap.recycle() }
         }
 
-        if (stopError != null || !session.outputFile.exists() || session.outputFile.length() <= 1024L) {
-            runCatching { session.outputFile.delete() }
-            throw stopError ?: IllegalStateException("Recording was too short to save.")
+        try {
+            if (stopError != null || !session.tempOutputFile.exists() || session.tempOutputFile.length() <= 1024L) {
+                throw stopError ?: IllegalStateException("Recording was too short to save.")
+            }
+            exportTempFileToDcim(session.tempOutputFile, "video/mp4", REL_DIR_MP4)
+            val elapsedSec = ((System.currentTimeMillis() - session.startTimeMs + 500L) / 1000L)
+                .toInt()
+                .coerceAtLeast(1)
+            ExportedMediaInfo(
+                fileName = session.tempOutputFile.name,
+                relativeFolder = REL_DIR_MP4,
+                durationSec = elapsedSec,
+            )
+        } finally {
+            runCatching { session.tempOutputFile.delete() }
         }
-
-        if (exportToGallery && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            exportFileToMediaStore(session.outputFile, "video/mp4", "${Environment.DIRECTORY_MOVIES}/GloopiePet")
-        }
-
-        val elapsedSec = ((System.currentTimeMillis() - session.startTimeMs + 500L) / 1000L)
-            .toInt()
-            .coerceAtLeast(1)
-
-        RecordedClip(
-            id = UUID.randomUUID().toString(),
-            filePath = session.outputFile.absolutePath,
-            fileName = session.outputFile.name,
-            durationSec = elapsedSec,
-            timestampEpochMs = session.outputFile.lastModified(),
-            palName = session.palName,
-            prototypeMode = session.prototypeMode,
-        )
     }
 
     fun cancelRecordingSilently() {
@@ -455,112 +458,104 @@ class ViewportCaptureManager(private val context: Context) {
         runCatching { session.recorderSurface.release() }
         runCatching { session.handlerThread.quitSafely() }
         runCatching { session.frameBitmap.recycle() }
-        runCatching { session.outputFile.delete() }
+        runCatching { session.tempOutputFile.delete() }
     }
 
-    private fun exportFileToMediaStore(file: File, mimeType: String, relativeDir: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val isImage = mimeType.startsWith("image/")
-        val collection = if (isImage) {
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        }
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(collection, values) ?: return
-        runCatching {
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out) }
+    private fun exportTempFileToDcim(file: File, mimeType: String, relativeDir: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val isImage = mimeType.startsWith("image/")
+            val collection = if (isImage) {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             }
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        }.onFailure {
-            resolver.delete(uri, null, null)
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(collection, values)
+                ?: throw IllegalStateException("Failed to create MediaStore entry in $relativeDir")
+            runCatching {
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Unable to open MediaStore output stream")
+                values.clear()
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }.onFailure { err ->
+                resolver.delete(uri, null, null)
+                throw err
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val sub = relativeDir.removePrefix("DCIM/")
+            val destDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), sub).apply {
+                mkdirs()
+            }
+            file.copyTo(File(destDir, file.name), overwrite = true)
         }
-    }
-
-    fun deleteRecording(clip: RecordedClip): Boolean {
-        return File(clip.filePath).delete()
     }
 
     /**
      * Renders a single high-resolution (`720p..4K`, opaque or RGBA alpha-transparent) snapshot PNG
-     * cleanly offscreen with exact framing-rect sub-frustum projection, MSAA, and SSAO.
+     * cleanly offscreen and exports directly into `DCIM/GloopiePet/PNG`.
      */
     suspend fun renderOfflineSnapshot(
         assetCatalog: AssetCatalog,
         timeline: RecordedTimeline,
-        prototypeMode: RendererPrototypeMode,
-        exportToGallery: Boolean = true,
-    ): Result<CapturedSnapshot> = runCatching {
+    ): Result<ExportedMediaInfo> = runCatching {
         val renderer = OfflineVideoRenderer(assetCatalog)
         val bitmap = renderer.renderSnapshotBitmap(timeline).getOrThrow()
         try {
-            persistBitmap(
-                bitmap = bitmap,
-                palName = timeline.pal.displayName,
-                prototypeMode = prototypeMode,
-                exportToGallery = exportToGallery,
-            ).getOrThrow()
+            exportBitmapDirectlyToDcim(bitmap, timeline.pal.displayName).getOrThrow()
         } finally {
             bitmap.recycle()
         }
     }
 
     /**
-     * Renders a recorded timeline offline via headless Filament SwapChain:
-     * - Opaque mode -> constant `30 FPS` H.264 + AAC `.mp4` (up to device-supported 4K) into `Movies/GloopiePet`
-     * - Transparent BG mode -> `20 FPS` RGBA Animated `.webp` with true alpha channel into `Pictures/GloopiePet`
+     * Renders a recorded timeline offline via headless Filament SwapChain, exports straight into
+     * `DCIM/GloopiePet/MP4` (or `DCIM/GloopiePet/WebP` when transparent), and deletes temp files.
      */
-    suspend fun renderOfflineTimelineToMp4(
+    suspend fun renderOfflineTimelineToDcim(
         assetCatalog: AssetCatalog,
         timeline: RecordedTimeline,
-        prototypeMode: RendererPrototypeMode,
         onProgress: (Float) -> Unit,
-    ): Result<RecordedClip> = runCatching {
+    ): Result<ExportedMediaInfo> = runCatching {
         val now = System.currentTimeMillis()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
         val safePal = timeline.pal.displayName.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val isAlphaWebp = timeline.captureSettings.transparentBackground
         val renderer = OfflineVideoRenderer(assetCatalog)
 
-        val outFile: File
-        val durationSec: Int
-        if (isAlphaWebp) {
-            outFile = File(recordingsDir, "${safePal}_Alpha_$stamp.webp")
-            durationSec = renderer.renderTimelineToAnimatedWebp(timeline, outFile, onProgress).getOrThrow()
+        val tempFile = if (isAlphaWebp) {
+            File(tempRenderDir, "${safePal}_Alpha_$stamp.webp")
         } else {
-            outFile = File(recordingsDir, "${safePal}_HD_$stamp.mp4")
-            durationSec = renderer.renderTimelineToMp4(timeline, outFile, onProgress).getOrThrow()
+            File(tempRenderDir, "${safePal}_HD_$stamp.mp4")
         }
-
-        if (!outFile.exists() || outFile.length() <= 512L) {
-            runCatching { outFile.delete() }
-            throw IllegalStateException("Rendered output was empty.")
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (isAlphaWebp) {
-                exportFileToMediaStore(outFile, "image/webp", "${Environment.DIRECTORY_PICTURES}/GloopiePet")
+        try {
+            val durationSec = if (isAlphaWebp) {
+                renderer.renderTimelineToAnimatedWebp(timeline, tempFile, onProgress).getOrThrow()
             } else {
-                exportFileToMediaStore(outFile, "video/mp4", "${Environment.DIRECTORY_MOVIES}/GloopiePet")
+                renderer.renderTimelineToMp4(timeline, tempFile, onProgress).getOrThrow()
             }
+            if (!tempFile.exists() || tempFile.length() <= 512L) {
+                throw IllegalStateException("Rendered output was empty.")
+            }
+            val targetDir = if (isAlphaWebp) REL_DIR_WEBP else REL_DIR_MP4
+            val mime = if (isAlphaWebp) "image/webp" else "video/mp4"
+            exportTempFileToDcim(tempFile, mime, targetDir)
+            ExportedMediaInfo(
+                fileName = tempFile.name,
+                relativeFolder = targetDir,
+                durationSec = durationSec,
+                isTransparentWebp = isAlphaWebp,
+            )
+        } finally {
+            runCatching { tempFile.delete() }
         }
-        RecordedClip(
-            id = UUID.randomUUID().toString(),
-            filePath = outFile.absolutePath,
-            fileName = outFile.name,
-            durationSec = durationSec,
-            timestampEpochMs = now,
-            palName = timeline.pal.displayName,
-            prototypeMode = prototypeMode,
-            isTransparentWebp = isAlphaWebp,
-        )
     }
 }

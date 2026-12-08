@@ -960,12 +960,13 @@ private class PetWorldEngineHolder(
                 }
 
                 val duration = animator.getAnimationDuration(currentClipIndex).coerceAtLeast(0.05f)
+                val clipSpeed = if (actionState == PetActionState.WALK) cfg.playbackSpeed * 0.88f else cfg.playbackSpeed
                 val scrub = cfg.manualNormalizedTime
                 if (scrub != null) {
                     currentClipTimeSec = scrub * duration
                     finishedNotifiedForCurrentPlay = false
                 } else if (cfg.isPlaying) {
-                    currentClipTimeSec += dtSec * cfg.playbackSpeed
+                    currentClipTimeSec += dtSec * clipSpeed
                     if (cfg.loopEnabled) {
                         currentClipTimeSec %= duration
                         finishedNotifiedForCurrentPlay = false
@@ -984,12 +985,13 @@ private class PetWorldEngineHolder(
 
                 animator.applyAnimation(currentClipIndex, currentClipTimeSec)
 
-                if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f) {
+                val effectiveCrossFade = maxOf(cfg.crossFadeDurationSec, 0.36f)
+                if (previousClipIndex in 0 until count && effectiveCrossFade > 0.01f) {
                     crossFadeElapsedSec += dtSec
-                    if (crossFadeElapsedSec < cfg.crossFadeDurationSec) {
+                    if (crossFadeElapsedSec < effectiveCrossFade) {
                         val prevDur = animator.getAnimationDuration(previousClipIndex).coerceAtLeast(0.05f)
-                        previousClipTimeSec = (previousClipTimeSec + dtSec * cfg.playbackSpeed) % prevDur
-                        crossFadeAlpha = (crossFadeElapsedSec / cfg.crossFadeDurationSec).coerceIn(0f, 1f)
+                        previousClipTimeSec = (previousClipTimeSec + dtSec * clipSpeed) % prevDur
+                        crossFadeAlpha = (crossFadeElapsedSec / effectiveCrossFade).coerceIn(0f, 1f)
                         animator.applyCrossFade(previousClipIndex, previousClipTimeSec, crossFadeAlpha)
                     } else {
                         previousClipIndex = -1
@@ -1033,7 +1035,7 @@ private class PetWorldEngineHolder(
                     }
                 }
             }
-            val headLerpRate = if (canLookAt) 4.5f else 10.5f
+            val headLerpRate = if (canLookAt) 3.0f else 7.0f
             val headLerp = (dtSec * headLerpRate).coerceIn(0.02f, 1f)
             smoothHeadYawDeg += (targetHeadYaw - smoothHeadYawDeg) * headLerp
             smoothHeadPitchDeg += (targetHeadPitch - smoothHeadPitchDeg) * headLerp

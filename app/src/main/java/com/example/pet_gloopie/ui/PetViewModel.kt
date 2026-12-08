@@ -20,7 +20,6 @@ import com.example.pet_gloopie.model.AutonomousAiActivity
 import com.example.pet_gloopie.model.CameraNavMode
 import com.example.pet_gloopie.model.CaptureResolutionPreset
 import com.example.pet_gloopie.model.CaptureSettings
-import com.example.pet_gloopie.model.CapturedSnapshot
 import com.example.pet_gloopie.model.CustomAnimationEntry
 import com.example.pet_gloopie.model.CustomPoseEntry
 import com.example.pet_gloopie.model.EnvironmentOption
@@ -36,7 +35,6 @@ import com.example.pet_gloopie.model.PlaybackConfig
 import com.example.pet_gloopie.model.PoseBoneGroup
 import com.example.pet_gloopie.model.PoseSourceCategory
 import com.example.pet_gloopie.model.RecordedAudioCue
-import com.example.pet_gloopie.model.RecordedClip
 import com.example.pet_gloopie.model.RecordedFrameSample
 import com.example.pet_gloopie.model.RecordedTimeline
 import com.example.pet_gloopie.model.RendererPrototypeMode
@@ -84,8 +82,6 @@ data class GloopieUiState(
     val clipOverridesByPal: Map<String, Map<PetActionState, String>> = emptyMap(),
     val playbackConfig: PlaybackConfig = PlaybackConfig(),
     val diagnostics: ModelDiagnostics = ModelDiagnostics(),
-    val snapshots: List<CapturedSnapshot> = emptyList(),
-    val recordedClips: List<RecordedClip> = emptyList(),
     val careIconsByInteraction: Map<PetInteraction, String?> = emptyMap(),
     val elementBadgePathsByPal: Map<String, List<String>> = emptyMap(),
     val soundMuted: Boolean = false,
@@ -169,14 +165,19 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     private var latestRecordSampleTimeSec = 0f
     private var isCapturingTimeline = false
     @Volatile
-    private var nextAutoRoamAtMs: Long = System.currentTimeMillis() + 6_500L
+    private var nextAutoRoamAtMs: Long = System.currentTimeMillis() + 10_000L
     @Volatile
     private var autonomousSleepStartedAtMs: Long = 0L
+    @Volatile
+    private var lastAiStationId: String? = null
     @Volatile
     private var manualClipInspecting: Boolean = false
 
     init {
-        refreshCatalogsAndSnapshots()
+        refreshCatalogs()
+        viewModelScope.launch(Dispatchers.IO) {
+            captureManager.migrateLegacyExportsAndPurgeAppPrivate()
+        }
         refreshCustomPosesAndAnimations()
         restorePersistedState()
         startPetSimulationTicker()
@@ -210,11 +211,9 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun refreshCatalogsAndSnapshots() {
+    private fun refreshCatalogs() {
         val pals = assetCatalog.loadPalCatalog()
         val envs = assetCatalog.loadEnvironmentCatalog()
-        val snapshots = captureManager.loadSavedSnapshots()
-        val recordings = captureManager.loadSavedRecordings()
         val careIcons = PetInteraction.entries.associateWith { interaction ->
             assetCatalog.resolveCareIconPath(interaction.name)
         }
@@ -225,8 +224,6 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
             state.copy(
                 pals = pals,
                 environments = envs,
-                snapshots = snapshots,
-                recordedClips = recordings,
                 careIconsByInteraction = careIcons,
                 elementBadgePathsByPal = elementBadges,
             )
@@ -340,14 +337,14 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleNextAutoRoam(minMs: Long = 6_000L, maxMs: Long = 10_500L) {
+    private fun scheduleNextAutoRoam(minMs: Long = 15_000L, maxMs: Long = 26_000L) {
         nextAutoRoamAtMs = System.currentTimeMillis() + kotlin.random.Random.nextLong(minMs, maxMs + 1L)
     }
 
     private fun startAutonomousRoamLoop() {
         viewModelScope.launch {
             while (true) {
-                delay(950L)
+                delay(1_200L)
                 val st = _uiState.value
                 if (st.prototypeMode != RendererPrototypeMode.PET_WORLD) continue
                 if (!st.autonomousAiEnabled) continue
@@ -355,12 +352,12 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 if (manualClipInspecting || st.discoveredClips.isEmpty()) continue
                 if (!st.playbackConfig.isPlaying || st.playbackConfig.manualNormalizedTime != null) continue
 
-                // Wake automatically from autonomous / bed nap after a cozy rest
+                // Wake automatically from autonomous / bed nap after a generous cozy rest
                 if (st.currentActionState == PetActionState.SLEEP) {
                     val sleptMs = if (autonomousSleepStartedAtMs > 0L) {
                         System.currentTimeMillis() - autonomousSleepStartedAtMs
                     } else 0L
-                    if (autonomousSleepStartedAtMs > 0L && (sleptMs > 12_000L || st.petStats.energy >= 96f)) {
+                    if (autonomousSleepStartedAtMs > 0L && (sleptMs > 28_000L || st.petStats.energy >= 98f)) {
                         autonomousSleepStartedAtMs = 0L
                         wakeUpPalCleanly()
                     }
@@ -373,7 +370,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
                 val roll = kotlin.random.Random.nextFloat()
 
-                // 1. Follow visitor or trot eagerly toward a held treat/sphere in 1P/3P
+                // 1. Follow visitor or trot gently toward a held treat/sphere in 1P/3P
                 if (st.cameraNavMode != CameraNavMode.ORBIT && (st.followVisitorEnabled || navController.heldWorldItem != null)) {
                     val distToVisitor = hypot(navController.playerX - navController.palX, navController.playerZ - navController.palZ)
                     if (distToVisitor > 1.95f) {
@@ -391,7 +388,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                                 "Gloopie spotted your ${navController.heldWorldItem!!.displayName}!"
                             } else null,
                         ) {
-                            scheduleNextAutoRoam(4_200L, 7_000L)
+                            scheduleNextAutoRoam(12_000L, 18_000L)
                             if (navController.heldWorldItem != null) {
                                 triggerPetInteraction(PetInteraction.WAVE, keepPosition = true)
                             } else {
@@ -402,17 +399,17 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 2. Needs-driven interactive station visit (Bed/Cushion, Water Pool, Play Ring, Snack Area)
+                // 2. Needs-driven interactive station visit (held back to calm pace so she isn't hopping rapidly)
                 val chosenStation: WorldStation? = when {
-                    st.petStats.energy < 42f || (st.lightingProfile.isNight && st.petStats.energy < 70f && roll < 0.45f) ->
+                    st.petStats.energy < 38f || (st.lightingProfile.isNight && st.petStats.energy < 62f && roll < 0.35f) ->
                         WorldNavigationController.WORLD_STATIONS.firstOrNull {
                             it.id == if (roll < 0.5f) "station_bed" else "station_nap"
                         }
-                    st.petStats.cleanliness < 58f || roll < 0.24f ->
+                    st.petStats.cleanliness < 55f || (roll < 0.12f && lastAiStationId != "station_tidepool") ->
                         WorldNavigationController.WORLD_STATIONS.firstOrNull { it.id == "station_tidepool" }
-                    st.petStats.mood < 72f && roll < 0.48f ->
+                    st.petStats.mood < 65f && roll < 0.32f && lastAiStationId != "station_play" ->
                         WorldNavigationController.WORLD_STATIONS.firstOrNull { it.id == "station_play" }
-                    st.petStats.hunger < 55f && roll < 0.62f ->
+                    st.petStats.hunger < 50f && roll < 0.42f && lastAiStationId != "station_snack" ->
                         WorldNavigationController.WORLD_STATIONS.firstOrNull { it.id == "station_snack" }
                     else -> null
                 }
@@ -439,6 +436,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                             destX = rawX * approachScale
                             destZ = rawZ * approachScale
                         }
+                        lastAiStationId = chosenStation.id
                         walkAiToPoint(
                             x = destX,
                             z = destZ,
@@ -459,14 +457,20 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 3. Calm in-place wave or scenic center-plaza stroll
-                if (roll < 0.22f) {
-                    scheduleNextAutoRoam(6_500L, 10_500L)
+                // 3. Prefer lingering peacefully in Idle, or occasionally wave / take an unhurried stroll
+                if (roll < 0.56f) {
+                    scheduleNextAutoRoam(16_000L, 26_000L)
+                    _uiState.update { it.copy(aiActivityLabel = AutonomousAiActivity.IDLE_OBSERVE.label) }
+                    continue
+                }
+                if (roll < 0.74f) {
+                    scheduleNextAutoRoam(16_000L, 26_000L)
                     _uiState.update { it.copy(aiActivityLabel = AutonomousAiActivity.IDLE_OBSERVE.label) }
                     triggerPetInteraction(PetInteraction.WAVE, keepPosition = true)
                     continue
                 }
 
+                lastAiStationId = null
                 val dest = pickScenicRoamPoint(navController.palX, navController.palZ, st.cameraNavMode == CameraNavMode.ORBIT)
                 walkAiToPoint(
                     x = dest.first,
@@ -474,7 +478,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                     activity = AutonomousAiActivity.ROAMING,
                     banner = null,
                 ) {
-                    scheduleNextAutoRoam(6_000L, 11_000L)
+                    scheduleNextAutoRoam(15_000L, 25_000L)
                     transitionToIdleCleanly()
                 }
             }
@@ -594,7 +598,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
             manualClipInspecting = false
             navController.isCarryingPal = false
             navController.heldWorldItem = null
-            scheduleNextAutoRoam(3_000L, 5_000L)
+            scheduleNextAutoRoam(9_000L, 14_000L)
             _uiState.update { state ->
                 val resetEyes = if (mode == RendererPrototypeMode.PET_WORLD) {
                     PalEyeExpression.AUTO
@@ -797,7 +801,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun handleWorldStationTap(station: WorldStation) {
         manualClipInspecting = false
-        scheduleNextAutoRoam(7_000L, 10_000L)
+        scheduleNextAutoRoam(14_000L, 22_000L)
         if (navController.isCarryingPal) {
             putDownPalAt(station.worldX, station.worldZ, station = station)
             return
@@ -844,7 +848,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun handleEmptyGroundTap(hitX: Float, hitZ: Float) {
         manualClipInspecting = false
-        scheduleNextAutoRoam(6_000L, 9_000L)
+        scheduleNextAutoRoam(14_000L, 22_000L)
         if (navController.isCarryingPal) {
             putDownPalAt(hitX, hitZ, station = null)
             return
@@ -1064,7 +1068,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
         navController.isCarryingPal = false
         manualClipInspecting = false
-        scheduleNextAutoRoam(6_500L, 9_500L)
+        scheduleNextAutoRoam(14_000L, 22_000L)
         transientReactionJob?.cancel()
         if (!keepPosition) {
             navController.cancelPalWalk()
@@ -1281,7 +1285,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
             targetState = PetActionState.IDLE,
             manualOverrides = idleOverrides,
         ) ?: 0
-        scheduleNextAutoRoam(4_200L, 7_800L)
+        scheduleNextAutoRoam(15_000L, 26_000L)
         _uiState.update { st ->
             st.copy(
                 currentActionState = PetActionState.IDLE,
@@ -1306,7 +1310,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         val clip = _uiState.value.discoveredClips.getOrNull(index) ?: return
         val isIdleClip = clip.name.contains("idle", ignoreCase = true)
         manualClipInspecting = _uiState.value.prototypeMode == RendererPrototypeMode.PET_WORLD && !isIdleClip
-        if (!manualClipInspecting) scheduleNextAutoRoam(4_500L, 7_500L)
+        if (!manualClipInspecting) scheduleNextAutoRoam(12_000L, 20_000L)
         _uiState.update { state ->
             state.copy(
                 currentActionState = PetActionState.IDLE,
@@ -1445,7 +1449,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importGlbFromUri(uri: Uri) {
         assetCatalog.importGlbFromUri(uri).onSuccess { newPal ->
-            refreshCatalogsAndSnapshots()
+            refreshCatalogs()
             selectPal(newPal.id)
             showStatusToast("Imported ${newPal.displayName}")
         }.onFailure { err ->
@@ -1455,7 +1459,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteImportedPal(pal: PalAssetOption) {
         if (assetCatalog.deleteImportedPal(pal)) {
-            refreshCatalogsAndSnapshots()
+            refreshCatalogs()
             if (_uiState.value.selectedPalId == pal.id) {
                 selectPal("pal_gloopie")
             }
@@ -1525,17 +1529,10 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 val res = captureManager.renderOfflineSnapshot(
                     assetCatalog = assetCatalog,
                     timeline = timeline,
-                    prototypeMode = state.prototypeMode,
-                    exportToGallery = true,
                 )
-                res.onSuccess { snapshot ->
-                    _uiState.update { st ->
-                        st.copy(
-                            isRenderingSnapshot = false,
-                            snapshots = listOf(snapshot) + st.snapshots,
-                        )
-                    }
-                    showStatusToast("Saved ${state.captureSettings.resolutionPreset.label} Photo: ${snapshot.fileName}")
+                res.onSuccess { info ->
+                    _uiState.update { it.copy(isRenderingSnapshot = false) }
+                    showStatusToast("Saved ${state.captureSettings.resolutionPreset.label} Photo -> ${info.relativeFolder} (${info.fileName})")
                 }.onFailure { err ->
                     _uiState.update { it.copy(isRenderingSnapshot = false) }
                     showStatusToast("High-res snapshot failed: ${err.message}")
@@ -1554,23 +1551,11 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         captureManager.captureSurfaceSnapshot(
             surfaceView = surface,
             palName = palName,
-            prototypeMode = state.prototypeMode,
         ) { result ->
-            result.onSuccess { snapshot ->
-                _uiState.update { st ->
-                    st.copy(snapshots = listOf(snapshot) + st.snapshots)
-                }
-                showStatusToast("Saved snapshot: ${snapshot.fileName} (Pictures/GloopiePet)")
+            result.onSuccess { info ->
+                showStatusToast("Saved snapshot -> ${info.relativeFolder} (${info.fileName})")
             }.onFailure { err ->
                 showStatusToast("Snapshot failed: ${err.message}")
-            }
-        }
-    }
-
-    fun deleteSnapshot(snapshot: CapturedSnapshot) {
-        if (captureManager.deleteSnapshot(snapshot)) {
-            _uiState.update { st ->
-                st.copy(snapshots = st.snapshots.filterNot { it.id == snapshot.id })
             }
         }
     }
@@ -1627,7 +1612,6 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         captureManager.startSurfaceRecording(
             surfaceView = surface,
             palName = palName,
-            prototypeMode = state.prototypeMode,
             onElapsedSeconds = { sec ->
                 _uiState.update { it.copy(recordingElapsedSec = sec) }
             },
@@ -1682,24 +1666,22 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
                 viewportHeightPx = state.viewportHeightPx,
                 cropRect = computeNormalizedCropRect(state.captureSettings, state.viewportWidthPx, state.viewportHeightPx),
             )
-            val result = captureManager.renderOfflineTimelineToMp4(
+            val result = captureManager.renderOfflineTimelineToDcim(
                 assetCatalog = assetCatalog,
                 timeline = timeline,
-                prototypeMode = state.prototypeMode,
                 onProgress = { prog ->
                     _uiState.update { it.copy(videoRenderProgress = prog) }
                 },
             )
-            result.onSuccess { clip ->
+            result.onSuccess { info ->
                 _uiState.update { st ->
                     st.copy(
                         isRenderingVideo = false,
                         videoRenderProgress = 0f,
-                        recordedClips = listOf(clip) + st.recordedClips,
                     )
                 }
-                val kindMsg = if (clip.isTransparentWebp) "Transparent WebP" else "${state.captureSettings.resolutionPreset.label} 30 FPS MP4"
-                showStatusToast("Saved $kindMsg (${clip.durationSec}s): ${clip.fileName}")
+                val kindMsg = if (info.isTransparentWebp) "Transparent WebP" else "${state.captureSettings.resolutionPreset.label} 30 FPS MP4"
+                showStatusToast("Saved $kindMsg (${info.durationSec}s) -> ${info.relativeFolder}")
             }.onFailure { err ->
                 _uiState.update { it.copy(isRenderingVideo = false, videoRenderProgress = 0f) }
                 showStatusToast("Offline render failed: ${err.message}")
@@ -1708,29 +1690,20 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val result = withContext(Dispatchers.IO) {
-            captureManager.stopSurfaceRecording(exportToGallery = true)
+            captureManager.stopSurfaceRecording()
         }
         soundManager.playCaptureCue(_uiState.value.soundMuted)
-        result.onSuccess { clip ->
+        result.onSuccess { info ->
             _uiState.update { st ->
                 st.copy(
                     isRecording = false,
                     recordingElapsedSec = 0,
-                    recordedClips = listOf(clip) + st.recordedClips,
                 )
             }
-            showStatusToast("Saved MP4 (${clip.durationSec}s): ${clip.fileName} (Movies/GloopiePet)")
+            showStatusToast("Saved MP4 (${info.durationSec}s) -> ${info.relativeFolder} (${info.fileName})")
         }.onFailure { err ->
             _uiState.update { it.copy(isRecording = false, recordingElapsedSec = 0) }
             showStatusToast("Recording stopped: ${err.message}")
-        }
-    }
-
-    fun deleteRecordedClip(clip: RecordedClip) {
-        if (captureManager.deleteRecording(clip)) {
-            _uiState.update { st ->
-                st.copy(recordedClips = st.recordedClips.filterNot { it.id == clip.id })
-            }
         }
     }
 

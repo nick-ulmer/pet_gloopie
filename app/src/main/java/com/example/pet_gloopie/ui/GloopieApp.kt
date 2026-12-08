@@ -62,7 +62,6 @@ import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -498,32 +497,34 @@ fun GloopieApp(
                         )
                     }
 
-                    state.nearbyHint?.let { hintText ->
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            tonalElevation = 6.dp,
-                            modifier = Modifier
-                                .align(if (isNavOverlayActive) Alignment.BottomEnd else Alignment.BottomCenter)
-                                .padding(end = 4.dp, bottom = 6.dp)
-                                .clickable { viewModel.performContextualWorldAction() },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    if (isNavOverlayActive) {
+                        state.nearbyHint?.let { hintText ->
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                tonalElevation = 6.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 4.dp, bottom = 6.dp)
+                                    .clickable { viewModel.performContextualWorldAction() },
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PanTool,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = hintText,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PanTool,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = hintText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -541,6 +542,34 @@ fun GloopieApp(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (!isNavOverlayActive) {
+                            state.nearbyHint?.let { hintText ->
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    tonalElevation = 6.dp,
+                                    modifier = Modifier.clickable { viewModel.performContextualWorldAction() },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PanTool,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = hintText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (state.isRenderingVideo || state.isRenderingSnapshot) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -703,8 +732,6 @@ fun GloopieApp(
             onDeleteImportedPal = viewModel::deleteImportedPal,
             onCaptureNow = viewModel::captureCurrentViewport,
             onToggleRecord = viewModel::toggleVideoRecording,
-            onDeleteSnapshot = viewModel::deleteSnapshot,
-            onDeleteRecordedClip = viewModel::deleteRecordedClip,
             onSelectAspectPreset = viewModel::setFramingAspectPreset,
             onSelectResolutionPreset = viewModel::setCaptureResolution,
             onToggleFramingRect = viewModel::toggleFramingRect,
@@ -963,16 +990,16 @@ private fun TopControlPanel(
                 onClick = onCaptureClick,
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Rounded.PhotoLibrary,
-                        contentDescription = null,
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Capture settings",
                         modifier = Modifier.size(15.dp),
                     )
                 },
                 label = {
                     val tag = if (state.captureSettings.transparentBackground) {
-                        "${state.snapshots.size + state.recordedClips.size} α"
+                        "${state.captureSettings.resolutionPreset.label} α"
                     } else {
-                        "${state.snapshots.size + state.recordedClips.size}"
+                        state.captureSettings.resolutionPreset.label
                     }
                     Text(
                         text = tag,

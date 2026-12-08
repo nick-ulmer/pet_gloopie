@@ -1,17 +1,17 @@
 # Pet Gloopie — To-Do & Back-Burner List
 
-> **Status:** Planning / Reminder Only — **not being coded right now** per user request.
+> **Status:** Section 1 (Pass 4) implemented and verified on `R5CTB1DAG9V`; Sections 2–3 remain back-burner ideas.
 
 ---
 
 ## 1. Active Fixes & Polish (Next Up When Ready)
 
-- [ ] **Calm Down Movement Speed & AI Interest Switching**
+- [x] **Calm Down Movement Speed & AI Interest Switching**
   - Slow down `PAL_WALK_SPEED_MPS` in `WorldNavigationController.kt` (currently `1.65f` -> target ~`0.85f`) and soften turn rates (`360°/s` -> ~`185°/s` walk / `135°/s` idle) so Gloopie glides smoothly instead of zipping and snapping.
   - Lengthen `scheduleNextAutoRoam` & `transitionToIdleCleanly()` idle dwell in `PetViewModel.kt` (currently `4.2-7.8s` -> target `15-26s` of relaxed Idle), extend autonomous sleep duration (`12s` -> `26-36s`), and reduce unnecessary station-hopping when stats are already healthy.
   - Slightly slow `WALK` playback speed (~`0.88x`) and soften `applyCrossFade` / head look-at lerp rates in `PetWorldFilamentViewport.kt`.
 
-- [ ] **Fix Double-Looking Eyelashes (`MI_OctopusGirl_Brow` `TEXCOORD_1` / `UV1` Per-Expression Masking)**
+- [x] **Fix Double-Looking Eyelashes (`MI_OctopusGirl_Brow` `TEXCOORD_1` / `UV1` Per-Expression Masking)**
   - **Root Cause Confirmed in `gloopie.glb` / `gloopie_primo.glb`:** `MI_OctopusGirl_Brow` (`4,096` tris) stores **8 copies of 512 tris each**, tagged in **`TEXCOORD_1` (`UV1`)** to the `2x4` eye-atlas grid (`512` tris per slot):
     - `Normal` `(0, 0)`, `Bored` `(0, 0.25)`, `Fierce` `(0.5, 0.25)`, `Teary` `(0.5, 0.50)` use the snug outer lower-lash set (**Option A**).
     - `Sleepy` `(0, 0.50)` uses a slightly lowered set (**Option B**) hugging the closed sleep lid.
@@ -19,10 +19,10 @@
   - Because our Filament shader currently renders the whole `MI_OctopusGirl_Brow` primitive whenever `shouldShowBrows == true`, all 4 Option A copies + `Sleepy`'s Option B copy render stacked together ("2 sets in one place").
   - **Proper Fix (`FilamentShaderLibrary.kt`):** Replace the opaque `MI_OctopusGirl_Brow` material instance with a custom Filament shader (`require(VertexAttribute.UV1)`) driven by the same `(uOffset, vOffset)` sent to the eye atlas, discarding/masking fragments outside the active `[uOffset..uOffset+0.5, vOffset..vOffset+0.25]` `UV1` cell (no `.glb` edits required; keeps `Option A` on open/bored/fierce/teary, `Option B` on `Sleepy`, and auto-hides on `Happy/Wink/Dizzy`). Also verify lash tone (`#000000` black vs dark gray under lit shading) matches the eye outline cleanly.
 
-- [ ] **Prevent Bottom HUD Pill Overlap**
+- [x] **Prevent Bottom HUD Pill Overlap**
   - Keep `nearbyHint` (`"Give Bath Sponge to Gloopie"`) and transient `statusToastMessage` (`"Autonomous AI Paused"`) from stacking on top of each other in `Pet World`.
 
-- [ ] **Export Directly to `DCIM/GloopiePet/` (`PNG/`, `MP4/`, `WebP/`, `Debug/`) & Remove App-Internal Viewer/Copies**
+- [x] **Export Directly to `DCIM/GloopiePet/` (`PNG/`, `MP4/`, `WebP/`, `Debug/`) & Remove App-Internal Viewer/Copies**
   - **Unified DCIM Folder (`ViewportCaptureManager.kt`):** Route all public MediaStore exports directly into:
     - `DCIM/GloopiePet/PNG/` (snapshots `.png`)
     - `DCIM/GloopiePet/MP4/` (offline 30 FPS videos `.mp4`)

@@ -489,26 +489,12 @@ data class RecordedTimeline(
     val cropRect: NormalizedCropRect = NormalizedCropRect(),
 )
 
-/** Metadata for a portrait MP4/WebP video clip recorded from the 3D scene. */
-data class RecordedClip(
-    val id: String,
-    val filePath: String,
-    val fileName: String,
-    val durationSec: Int,
-    val timestampEpochMs: Long,
-    val palName: String,
-    val prototypeMode: RendererPrototypeMode,
-    val isTransparentWebp: Boolean = false,
-)
-
 /**
- * Metadata for a captured PNG snapshot from the 3D viewport via Android's `PixelCopy`.
+ * Lightweight descriptor returned when exporting PNGs, MP4 videos, or Animated WebPs directly into `DCIM/GloopiePet/`.
  */
-data class CapturedSnapshot(
-    val id: String,
-    val filePath: String,
+data class ExportedMediaInfo(
     val fileName: String,
-    val timestampEpochMs: Long,
-    val palName: String,
-    val prototypeMode: RendererPrototypeMode,
+    val relativeFolder: String,
+    val durationSec: Int = 0,
+    val isTransparentWebp: Boolean = false,
 )

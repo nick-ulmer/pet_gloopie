@@ -37,11 +37,13 @@ class FilamentShaderLibrary(private val engine: Engine) {
     private var rimBasicMaterial: Material? = null
     private var holoMaterial: Material? = null
     private var eyeAtlasMaterial: Material? = null
+    private var browMaskedMaterial: Material? = null
     private var hiddenBrowMaterial: Material? = null
     private var hiddenBrowInstance: MaterialInstance? = null
     private var lastBrowsVisible: Boolean? = null
     private var activeEyeAtlasTexture: Texture? = null
     private var activeEyeAtlasInstance: MaterialInstance? = null
+    private var activeBrowMaskedInstance: MaterialInstance? = null
     private val eyeSampler = TextureSampler(
         TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR,
         TextureSampler.MagFilter.LINEAR,
@@ -352,6 +354,8 @@ class FilamentShaderLibrary(private val engine: Engine) {
         destroyInstances(old)
         activeEyeAtlasInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
         activeEyeAtlasInstance = null
+        activeBrowMaskedInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+        activeBrowMaskedInstance = null
         activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
         activeEyeAtlasTexture = null
     }
@@ -376,6 +380,20 @@ class FilamentShaderLibrary(private val engine: Engine) {
                 val matName = currentMat.name
                 if (matName.contains("brow", ignoreCase = true) || matName.contains("lash", ignoreCase = true)) {
                     swappedBrowOriginals.add(Triple(entity, p, currentMat))
+                }
+            }
+        }
+
+        if (swappedBrowOriginals.isNotEmpty()) {
+            val browMat = browMaskedMaterial ?: buildBrowMaskedMaterial().also { browMaskedMaterial = it }
+            val browInst = browMat.createInstance()
+            browInst.setParameter("uvOffset", 0.0f, 0.0f)
+            activeBrowMaskedInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+            activeBrowMaskedInstance = browInst
+            for ((entity, p, _) in swappedBrowOriginals) {
+                val rInst = rm.getInstance(entity)
+                if (rInst != 0 && p < rm.getPrimitiveCount(rInst)) {
+                    rm.setMaterialInstanceAt(rInst, p, browInst)
                 }
             }
         }
@@ -426,6 +444,7 @@ class FilamentShaderLibrary(private val engine: Engine) {
     fun updateEyeAtlasOffset(uOffset: Float, vOffset: Float) {
         if (isDestroyed) return
         activeEyeAtlasInstance?.setParameter("uvOffset", uOffset, vOffset)
+        activeBrowMaskedInstance?.setParameter("uvOffset", uOffset, vOffset)
     }
 
     /**
@@ -445,12 +464,43 @@ class FilamentShaderLibrary(private val engine: Engine) {
         } else {
             null
         }
+        val shownInst = activeBrowMaskedInstance
         for ((entity, primIdx, origMat) in swappedBrowOriginals) {
             val rInst = rm.getInstance(entity)
             if (rInst != 0 && primIdx < rm.getPrimitiveCount(rInst)) {
-                rm.setMaterialInstanceAt(rInst, primIdx, hiddenInst ?: origMat)
+                rm.setMaterialInstanceAt(rInst, primIdx, hiddenInst ?: shownInst ?: origMat)
             }
         }
+    }
+
+    private fun buildBrowMaskedMaterial(): Material {
+        val builder = MaterialBuilder()
+            .platform(MaterialBuilder.Platform.MOBILE)
+            .targetApi(MaterialBuilder.TargetApi.OPENGL)
+            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+            .name("GloopieBrowUv1Mask")
+            .shading(MaterialBuilder.Shading.LIT)
+            .blending(MaterialBuilder.BlendingMode.MASKED)
+            .maskThreshold(0.5f)
+            .doubleSided(true)
+            .require(MaterialBuilder.VertexAttribute.UV1)
+            .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "uvOffset")
+            .material(
+                """
+                void material(inout MaterialInputs material) {
+                    prepareMaterial(material);
+                    vec2 uv1 = vec2(getUV1().x, 1.0 - getUV1().y);
+                    vec2 cell = materialParams.uvOffset;
+                    float inCell = step(cell.x - 0.002, uv1.x) * step(uv1.x, cell.x + 0.502) *
+                                   step(cell.y - 0.002, uv1.y) * step(uv1.y, cell.y + 0.252);
+                    material.baseColor = vec4(0.0, 0.0, 0.0, inCell);
+                    material.roughness = 1.0;
+                    material.metallic = 0.0;
+                    material.reflectance = 0.0;
+                }
+                """.trimIndent()
+            )
+        return compilePackage(builder)
     }
 
     private fun buildHiddenBrowMaterial(): Material {
@@ -514,6 +564,8 @@ class FilamentShaderLibrary(private val engine: Engine) {
         activeOverrideInstances.clear()
         activeEyeAtlasInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
         activeEyeAtlasInstance = null
+        activeBrowMaskedInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
+        activeBrowMaskedInstance = null
         activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
         activeEyeAtlasTexture = null
         hiddenBrowInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
@@ -526,6 +578,7 @@ class FilamentShaderLibrary(private val engine: Engine) {
         rimBasicMaterial = null
         holoMaterial = null
         eyeAtlasMaterial = null
+        browMaskedMaterial = null
         hiddenBrowMaterial = null
     }
 }

@@ -20,7 +20,7 @@ class WorldNavigationController {
 
     companion object {
         const val ISLAND_MOVE_RADIUS = 6.8f
-        const val PAL_WALK_SPEED_MPS = 1.65f
+        const val PAL_WALK_SPEED_MPS = 0.85f
         const val BASE_PLAYER_WALK_SPEED_MPS = 1.15f
         const val BASE_LOOK_YAW_RAD_PER_PX = 0.0018f
         const val BASE_LOOK_PITCH_RAD_PER_PX = 0.0014f
@@ -219,10 +219,10 @@ class WorldNavigationController {
             }
         }
 
-        // Smooth angular turn interpolation (brisk during active walks, gentle on idle turns)
+        // Smooth angular turn interpolation (gentle turns matching unhurried walk glide)
         desiredPalYawDeg?.let { targetYaw ->
             val diff = ((targetYaw - palYawDeg + 540f) % 360f) - 180f
-            val turnRateDegPerSec = if (palWalkingToTarget) 360f else 240f
+            val turnRateDegPerSec = if (palWalkingToTarget) 185f else 135f
             val maxStep = turnRateDegPerSec * dtSec.coerceAtLeast(0.001f)
             if (kotlin.math.abs(diff) <= maxStep) {
                 palYawDeg = targetYaw

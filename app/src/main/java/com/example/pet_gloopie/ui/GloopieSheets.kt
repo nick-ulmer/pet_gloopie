@@ -1,7 +1,6 @@
 package com.example.pet_gloopie.ui
 
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,7 +23,6 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
@@ -41,33 +39,26 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.pet_gloopie.animation.AnimationClipMapper
 import com.example.pet_gloopie.capture.RecordingPipelineOption
 import com.example.pet_gloopie.model.CaptureResolutionPreset
-import com.example.pet_gloopie.model.CapturedSnapshot
 import com.example.pet_gloopie.model.FramingAspectPreset
 import com.example.pet_gloopie.model.PalAssetOption
 import com.example.pet_gloopie.model.PetActionState
-import com.example.pet_gloopie.model.RecordedClip
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
  * Modal bottom sheets for:
  * 1. Dynamic animation-to-pet-state binding overrides ([ActiveModalSheet.CLIP_BINDINGS])
  * 2. Mesh/skeleton/morph diagnostics, drop-in guide, and runtime `.glb` management ([ActiveModalSheet.DIAGNOSTICS_AND_ASSETS])
- * 3. `PixelCopy` snapshot gallery & future portrait video recording roadmap ([ActiveModalSheet.CAPTURE_AND_RECORDING])
+ * 3. High-resolution photo/video & transparent WebP capture settings ([ActiveModalSheet.CAPTURE_AND_RECORDING])
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,8 +72,6 @@ fun GloopieModalSheets(
     onDeleteImportedPal: (PalAssetOption) -> Unit,
     onCaptureNow: () -> Unit,
     onToggleRecord: () -> Unit,
-    onDeleteSnapshot: (CapturedSnapshot) -> Unit,
-    onDeleteRecordedClip: (RecordedClip) -> Unit,
     onSelectAspectPreset: (FramingAspectPreset) -> Unit,
     onSelectResolutionPreset: (CaptureResolutionPreset) -> Unit,
     onToggleFramingRect: () -> Unit,
@@ -114,8 +103,6 @@ fun GloopieModalSheets(
                 state = state,
                 onCaptureNow = onCaptureNow,
                 onToggleRecord = onToggleRecord,
-                onDeleteSnapshot = onDeleteSnapshot,
-                onDeleteRecordedClip = onDeleteRecordedClip,
                 onSelectAspectPreset = onSelectAspectPreset,
                 onSelectResolutionPreset = onSelectResolutionPreset,
                 onToggleFramingRect = onToggleFramingRect,
@@ -381,8 +368,6 @@ private fun CaptureAndRecordingSheetContent(
     state: GloopieUiState,
     onCaptureNow: () -> Unit,
     onToggleRecord: () -> Unit,
-    onDeleteSnapshot: (CapturedSnapshot) -> Unit,
-    onDeleteRecordedClip: (RecordedClip) -> Unit,
     onSelectAspectPreset: (FramingAspectPreset) -> Unit,
     onSelectResolutionPreset: (CaptureResolutionPreset) -> Unit,
     onToggleFramingRect: () -> Unit,
@@ -390,12 +375,9 @@ private fun CaptureAndRecordingSheetContent(
     onToggleStudioRim: () -> Unit,
     onToggleDepthOfField: () -> Unit,
 ) {
-    val snapshots = state.snapshots
-    val recordedClips = state.recordedClips
     val isRecording = state.isRecording
     val recordingElapsedSec = state.recordingElapsedSec
     val cs = state.captureSettings
-    val formatter = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.US) }
 
     Column(
         modifier = Modifier
@@ -522,121 +504,27 @@ private fun CaptureAndRecordingSheetContent(
             }
         }
 
-        HorizontalDivider()
-        Text(
-            text = "Saved Portrait Videos (${recordedClips.size})",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-
-        if (recordedClips.isEmpty()) {
-            Text(
-                text = "No portrait MP4 clips recorded yet. Tap Record above or the red dot in the top bar!",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            recordedClips.forEach { clip ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Movie,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = clip.fileName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (clip.isTransparentWebp) {
-                                "Transparent WebP • ${clip.durationSec}s • Pictures/GloopiePet • ${formatter.format(Date(clip.timestampEpochMs))}"
-                            } else {
-                                "30 FPS MP4 • ${clip.durationSec}s • Movies/GloopiePet • ${formatter.format(Date(clip.timestampEpochMs))}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { onDeleteRecordedClip(clip) }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete video clip")
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider()
-        Text(
-            text = "Saved Snapshots (${snapshots.size})",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-
-        if (snapshots.isEmpty()) {
-            Text(
-                text = "No snapshots captured yet. Tap Snapshot above or the camera icon in the top bar!",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            snapshots.forEach { snap ->
-                val bmp = remember(snap.filePath) {
-                    BitmapFactory.decodeFile(snap.filePath)?.asImageBitmap()
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = snap.fileName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = snap.fileName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = formatter.format(Date(snap.timestampEpochMs)),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { onDeleteSnapshot(snap) }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete snapshot")
-                    }
-                }
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Direct DCIM Export (Zero App Duplicates)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Exports go straight to DCIM/GloopiePet/PNG, DCIM/GloopiePet/MP4, and DCIM/GloopiePet/WebP for viewing directly in your phone's Gallery or Files app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
