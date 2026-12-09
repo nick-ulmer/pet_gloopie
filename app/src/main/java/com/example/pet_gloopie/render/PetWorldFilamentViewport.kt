@@ -9,6 +9,12 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -16,7 +22,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -51,6 +60,12 @@ import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.GestureDetector
 import com.google.android.filament.utils.Manipulator
+import java.util.EnumMap
+import java.util.EnumSet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -123,8 +138,10 @@ fun PetWorldFilamentViewport(
     val latestOnRecordSample by rememberUpdatedState(onRecordFrameSample)
     val latestOnModelLoaded by rememberUpdatedState(onModelLoaded)
     val latestOnModelError by rememberUpdatedState(onModelLoadError)
+    val latestExpectsEnv by rememberUpdatedState(environment?.glbAssetPath != null)
 
     val worldState = remember { mutableStateOf<PetWorldEngineHolder?>(null) }
+    var isFirstSceneReady by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val mainHandler = Handler(Looper.getMainLooper())
@@ -144,7 +161,10 @@ fun PetWorldFilamentViewport(
         val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
         val resourceLoader = ResourceLoader(engine)
         val lightRig = FilamentLightingHelper.SceneRig(engine, scene)
+        lightRig.applyProfile(lightingProfile)
+        lightRig.setStudioRimEnabled(studioRimLight)
         val shaderLib = FilamentShaderLibrary(engine)
+        updateSkyClearOptions(renderer, lightingProfile)
 
         // Portrait-tuned orbit camera: slightly pulled back and aimed lower in world space
         // so Gloopie and the diorama sit in the clear upper-middle area above the bottom HUD.
@@ -209,7 +229,7 @@ fun PetWorldFilamentViewport(
         worldState.value = holder
         onSurfaceReady(surfaceView)
         onFrameSampleProviderReady {
-            if (holder.isDestroyed) null else holder.lastCapturedSample
+            if (holder.isDestroyed) null else holder.captureLatestSnapshotSample(latestPlayback, latestPropPath)
         }
 
         var downX = 0f
@@ -370,6 +390,13 @@ fun PetWorldFilamentViewport(
                 if (uiHelper.isReadyToRender && renderer.beginFrame(sc, frameTimeNanos)) {
                     renderer.render(view)
                     renderer.endFrame()
+                    val sceneReadyNow = holder.palAsset != null && (!latestExpectsEnv || holder.envAsset != null)
+                    if (sceneReadyNow) {
+                        holder.warmedFramesAfterPal++
+                        if (!isFirstSceneReady && holder.warmedFramesAfterPal >= 6) {
+                            isFirstSceneReady = true
+                        }
+                    }
                 }
             }
         }
@@ -437,48 +464,66 @@ fun PetWorldFilamentViewport(
         if (holder.isDestroyed) return@LaunchedEffect
         holder.lightRig.applyProfile(lightingProfile)
         holder.lightRig.setStudioRimEnabled(studioRimLight)
+        updateSkyClearOptions(holder.renderer, lightingProfile)
     }
 
-    // Swap environment diorama .glb whenever environment changes
+    // Swap environment diorama .glb whenever environment changes (read off Main Thread)
     LaunchedEffect(worldState.value, environment?.id, environment?.glbAssetPath) {
         val holder = worldState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         val envPath = environment?.glbAssetPath
+        val envKey = envPath ?: "__none__"
+        if (holder.loadedEnvKey == envKey) return@LaunchedEffect
         if (envPath == null) {
             holder.unloadEnvironment()
+            holder.loadedEnvKey = envKey
         } else {
-            runCatching {
-                val buf = assetCatalog.readAssetBytes(envPath)
+            runCatchingCancellable {
+                val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes(envPath) }
                 if (!holder.isDestroyed) {
-                    holder.loadEnvironment(buf)
+                    holder.loadEnvironment(envKey, buf)
                 }
             }
         }
     }
 
-    // Load permanent interactive island stations (Bed, Cushion, Water Pool) & pickup items
+    // Load permanent interactive island stations & pickup items asynchronously after Pal & Env are visible
     LaunchedEffect(worldState.value) {
         val holder = worldState.value ?: return@LaunchedEffect
+        while (!holder.isDestroyed && (holder.palAsset == null || holder.warmedFramesAfterPal < 6)) {
+            delay(32L)
+        }
         if (holder.isDestroyed) return@LaunchedEffect
 
         val stationsById = WorldNavigationController.WORLD_STATIONS.associateBy { it.id }
         val permanentStations = listOfNotNull(
-            stationsById["station_bed"]?.let { it to assetCatalog.resolvePropAssetPath("props/pal_bed_primitive.glb") },
-            stationsById["station_nap"]?.let { it to assetCatalog.resolvePropAssetPath("props/japanese_cushion.glb") },
             stationsById["station_tidepool"]?.let { it to assetCatalog.resolvePropAssetPath("placeholders/prop_water_pool_placeholder.glb") },
+            stationsById["station_nap"]?.let { it to assetCatalog.resolvePropAssetPath("props/japanese_cushion.glb") },
+            stationsById["station_bed"]?.let { it to assetCatalog.resolvePropAssetPath("props/pal_bed_primitive.glb") },
         )
         for ((station, assetPath) in permanentStations) {
-            runCatching {
-                val buf = assetCatalog.readAssetBytes(assetPath)
+            if (holder.isDestroyed) return@LaunchedEffect
+            runCatchingCancellable {
+                val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes(assetPath) }
                 if (!holder.isDestroyed) holder.loadWorldStationProp(station, buf)
             }
+            delay(80L)
         }
-        for (item in WorldItemKind.entries) {
+        // Load lighter pickup items first, deferring heavy optional 16MB props (e.g. cake_set) last
+        val orderedItems = listOf(
+            WorldItemKind.BERRY,
+            WorldItemKind.SPONGE,
+            WorldItemKind.SPHERE,
+            WorldItemKind.BREAD,
+        )
+        for (item in orderedItems) {
+            if (holder.isDestroyed) return@LaunchedEffect
             val resolved = assetCatalog.resolvePropAssetPath(item.assetPath)
-            runCatching {
-                val buf = assetCatalog.readAssetBytes(resolved)
+            runCatchingCancellable {
+                val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes(resolved) }
                 if (!holder.isDestroyed) holder.loadWorldItemAsset(item, buf)
             }
+            delay(95L)
         }
     }
 
@@ -487,8 +532,8 @@ fun PetWorldFilamentViewport(
         val holder = worldState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         if (playbackConfig.showGrid) {
-            runCatching {
-                val buf = assetCatalog.readAssetBytes("placeholders/prop_grid_reference.glb")
+            runCatchingCancellable {
+                val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes("placeholders/prop_grid_reference.glb") }
                 if (!holder.isDestroyed) holder.loadGrid(buf)
             }
         } else {
@@ -503,52 +548,63 @@ fun PetWorldFilamentViewport(
         when (cameraNavMode) {
             CameraNavMode.ORBIT -> holder.unloadAvatars()
             CameraNavMode.THIRD_PERSON -> {
-                runCatching {
-                    val buf = assetCatalog.readAssetBytes("placeholders/avatar_companion_placeholder.glb")
+                runCatchingCancellable {
+                    val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes("placeholders/avatar_companion_placeholder.glb") }
                     if (!holder.isDestroyed) holder.loadThirdPersonAvatar(buf)
                 }
             }
             CameraNavMode.FIRST_PERSON -> {
-                runCatching {
-                    val buf = assetCatalog.readAssetBytes("placeholders/avatar_fp_hands_placeholder.glb")
+                runCatchingCancellable {
+                    val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes("placeholders/avatar_fp_hands_placeholder.glb") }
                     if (!holder.isDestroyed) holder.loadFirstPersonHands(buf)
                 }
             }
         }
     }
 
-    // Swap Pal .glb whenever selected Pal changes
+    // Swap Pal .glb whenever selected Pal changes (deduplicated & read off Main Thread)
     LaunchedEffect(worldState.value, pal?.id, pal?.localFilePath, pal?.assetPath) {
         val holder = worldState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         val targetPal = pal ?: return@LaunchedEffect
+        val palKey = "${targetPal.id}|${targetPal.localFilePath}|${targetPal.assetPath}"
+        if (holder.loadedPalKey == palKey && holder.palAsset != null) {
+            return@LaunchedEffect
+        }
         val t0 = System.currentTimeMillis()
-        runCatching {
-            val buf = assetCatalog.readPalGlbBytes(targetPal)
-            if (holder.isDestroyed) return@LaunchedEffect
-
-            val asset = holder.loadPal(buf, isRealModel = !targetPal.isPlaceholder)
-            holder.shaderLib.captureOriginalMaterials(asset)
-            val eyePath = assetCatalog.resolveEyeAtlasPath(targetPal.id)
-            val eyeBmp = if (eyePath != null) {
-                runCatching {
-                    val opts = BitmapFactory.Options().apply { inPremultiplied = false }
-                    context.assets.open(eyePath).use { BitmapFactory.decodeStream(it, null, opts) }
-                }.getOrNull()
-            } else {
-                null
+        runCatchingCancellable {
+            val (buf, eyeBmp) = withContext(Dispatchers.IO) {
+                val pkgJob = async(Dispatchers.Default) {
+                    FilamentShaderLibrary.prewarmEyeAndBrowPackages()
+                }
+                val bytesBuf = assetCatalog.readPalGlbBytes(targetPal)
+                val eyePath = assetCatalog.resolveEyeAtlasPath(targetPal.id)
+                val decodedEye = if (eyePath != null) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inPremultiplied = false }
+                        context.assets.open(eyePath).use { BitmapFactory.decodeStream(it, null, opts) }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                pkgJob.await()
+                bytesBuf to decodedEye
             }
-            holder.shaderLib.installEyeAtlasMaterial(asset, eyeBmp)
+            if (holder.isDestroyed) {
+                eyeBmp?.recycle()
+                return@LaunchedEffect
+            }
+
+            val asset = holder.loadPal(
+                palKey = palKey,
+                buffer = buf,
+                isRealModel = !targetPal.isPlaceholder,
+                eyeBitmap = eyeBmp,
+                shaderMode = shaderMode,
+                sunDirection = lightingProfile.sunDirection,
+                accentColorRgb = hexToRgbArray(targetPal.accentHex),
+            )
             eyeBmp?.recycle()
-
-            if (shaderMode != ShaderVisualMode.PBR_NATIVE) {
-                holder.shaderLib.applyShaderMode(
-                    asset = asset,
-                    mode = shaderMode,
-                    sunDirection = lightingProfile.sunDirection,
-                    accentColorRgb = hexToRgbArray(targetPal.accentHex),
-                )
-            }
 
             val anim = asset.instance.animator
             val names = (0 until anim.animationCount).map { idx ->
@@ -565,7 +621,7 @@ fun PetWorldFilamentViewport(
             )
             android.util.Log.d(
                 "GloopieAnimFlow",
-                "PetWorld loaded pal=${targetPal.id} clips=${names.size} joints=${diag.jointCount}",
+                "PetWorld loaded pal=${targetPal.id} clips=${names.size} joints=${diag.jointCount} ms=${diag.loadDurationMs}",
             )
             latestOnModelLoaded(diag, names, durations)
         }.onFailure { err ->
@@ -584,8 +640,8 @@ fun PetWorldFilamentViewport(
             holder.unloadProp()
         } else {
             val resolvedPath = assetCatalog.resolvePropAssetPath(activePropAssetPath)
-            runCatching {
-                val buf = assetCatalog.readAssetBytes(resolvedPath)
+            runCatchingCancellable {
+                val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes(resolvedPath) }
                 if (!holder.isDestroyed) {
                     holder.loadProp(buf, resolvedPath)
                 }
@@ -608,13 +664,47 @@ fun PetWorldFilamentViewport(
         )
     }
 
-    val view = worldState.value?.surfaceView
-    if (view != null) {
-        AndroidView(
-            modifier = modifier,
-            factory = { view },
-        )
+    Box(modifier = modifier) {
+        val view = worldState.value?.surfaceView
+        if (view != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { view },
+            )
+        }
+        // Seamless sky backdrop until Filament completes initial GL uploads & 2 warmed frames
+        AnimatedVisibility(
+            visible = !isFirstSceneReady,
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(lightingProfile.skyTopColorHex),
+                                Color(lightingProfile.skyBottomColorHex),
+                            )
+                        )
+                    )
+            )
+        }
     }
+}
+
+private fun updateSkyClearOptions(renderer: Renderer, profile: SceneLightingProfile) {
+    fun linearize(c: Double): Double =
+        if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+    val botR = linearize(((profile.skyBottomColorHex shr 16) and 0xFF) / 255.0)
+    val botG = linearize(((profile.skyBottomColorHex shr 8) and 0xFF) / 255.0)
+    val botB = linearize((profile.skyBottomColorHex and 0xFF) / 255.0)
+    val opts = renderer.clearOptions
+    opts.clear = true
+    opts.discard = true
+    opts.clearColor = doubleArrayOf(botR, botG, botB, 1.0)
+    renderer.clearOptions = opts
 }
 
 private class PetWorldEngineHolder(
@@ -635,13 +725,32 @@ private class PetWorldEngineHolder(
 
     var palAsset: FilamentAsset? = null
         private set
-    private var envAsset: FilamentAsset? = null
+    var envAsset: FilamentAsset? = null
+        private set
+    var loadedPalKey: String? = null
+        private set
+    var loadedEnvKey: String? = null
+    var warmedFramesAfterPal: Int = 0
     private var propAsset: FilamentAsset? = null
     private var gridAsset: FilamentAsset? = null
     private var companionAvatarAsset: FilamentAsset? = null
     private var fpHandsAsset: FilamentAsset? = null
     private var propAssetLabel: String = ""
     private var isRealPalModel: Boolean = false
+
+    private var palMetrics: FilamentLightingHelper.CachedGroundMetrics? = null
+    private var propMetrics: FilamentLightingHelper.CachedGroundMetrics? = null
+    private var avatarMetrics: FilamentLightingHelper.CachedGroundMetrics? = null
+    private val worldItemMetrics = EnumMap<WorldItemKind, FilamentLightingHelper.CachedGroundMetrics>(WorldItemKind::class.java)
+    private val hiddenWorldItems = EnumSet.noneOf(WorldItemKind::class.java)
+
+    // Preallocated scratch matrices to keep Choreographer 60/120Hz loop allocation-free
+    private val palMatrixBuf = FloatArray(16)
+    private val propMatrixBuf = FloatArray(16)
+    private val itemMatrixBuf = FloatArray(16)
+    private val avatarMatrixBuf = FloatArray(16)
+    private val fpHandsMatrixBuf = FloatArray(16)
+    private val staticStationBuf = FloatArray(16)
 
     private var palEntitySet = emptySet<Int>()
     private val stationPropAssets = mutableMapOf<String, Pair<WorldStation, FilamentAsset>>()
@@ -651,20 +760,44 @@ private class PetWorldEngineHolder(
     private var propClockSec = 0f
     private var currentClipIndex = 0
     private var currentClipTimeSec = 0f
+    private var currentClipLoop = true
     private var previousClipIndex = -1
     private var previousClipTimeSec = 0f
+    private var previousClipLoop = true
     private var crossFadeElapsedSec = 0f
+    private var activeCrossFadeDurationSec = 0.28f
+    private var awaitingInitialClipSync = false
     private var worldClockSec = 0f
     private var recordClockSec = 0f
-    private var customAnimClockSec = 0f
-    private var lastCustomAnimName: String? = null
+    private var smoothPalWorldY = 0f
     private var smoothHeadYawDeg = 0f
     private var smoothHeadPitchDeg = 0f
+    private var lastHadMorphWeights = false
     private var finishedNotifiedForCurrentPlay = false
 
-    @Volatile
-    var lastCapturedSample: RecordedFrameSample? = null
-        private set
+    // Lightweight scalar snapshot state for on-demand photo captures (avoids per-frame heap allocs)
+    private var snapPalX = 0f
+    private var snapPalY = 0f
+    private var snapPalZ = 0f
+    private var snapPalYaw = 0f
+    private var snapCrossFadeAlpha = 1f
+    private var snapEyeU = 0f
+    private var snapEyeV = 0f
+    private var snapHideBrows = false
+    private var snapPropX = 0f
+    private var snapPropY = 0f
+    private var snapPropZ = 0f
+    private var snapPropYaw = 0f
+    private var snapCamEye = FloatArray(3)
+    private var snapCamCenter = FloatArray(3)
+    private var snapCamUp = floatArrayOf(0f, 1f, 0f)
+    private var snapHeldItemPath: String? = null
+    private var snapHasHeldItemMat = false
+    private var snapHeldItemMat = FloatArray(16)
+    private var snapHasBuddyMat = false
+    private var snapBuddyMat = FloatArray(16)
+    private var snapHasFpHandsMat = false
+    private var snapFpHandsMat = FloatArray(16)
 
     fun markDestroyed() {
         isDestroyed = true
@@ -676,6 +809,50 @@ private class PetWorldEngineHolder(
 
     fun findPickedStation(entity: Int): WorldStation? = if (entity != 0) stationEntityMap[entity] else null
 
+    fun captureLatestSnapshotSample(
+        cfg: PlaybackConfig,
+        activePropPath: String?,
+    ): RecordedFrameSample? {
+        if (isDestroyed || palAsset == null) return null
+        val bones = linkedMapOf<String, FloatArray>()
+        if (abs(smoothHeadYawDeg) > 0.1f || abs(smoothHeadPitchDeg) > 0.1f) {
+            bones["neck"] = floatArrayOf(smoothHeadPitchDeg * 0.42f, smoothHeadYawDeg * 0.42f, 0f)
+            bones["head"] = floatArrayOf(smoothHeadPitchDeg * 0.58f, smoothHeadYawDeg * 0.58f, 0f)
+        }
+        return RecordedFrameSample(
+            timeSec = 0f,
+            palX = snapPalX,
+            palY = snapPalY,
+            palZ = snapPalZ,
+            palYawDeg = snapPalYaw,
+            clipIndex = currentClipIndex,
+            clipTimeSec = currentClipTimeSec,
+            prevClipIndex = previousClipIndex,
+            prevClipTimeSec = previousClipTimeSec,
+            crossFadeAlpha = snapCrossFadeAlpha,
+            eyeUOffset = snapEyeU,
+            eyeVOffset = snapEyeV,
+            propAssetPath = activePropPath,
+            propX = snapPropX,
+            propY = snapPropY,
+            propZ = snapPropZ,
+            propYawDeg = snapPropYaw,
+            propClipTimeSec = propClockSec,
+            cameraEye = snapCamEye.copyOf(),
+            cameraCenter = snapCamCenter.copyOf(),
+            cameraUp = snapCamUp.copyOf(),
+            hideBrows = snapHideBrows,
+            palScaleMultiplier = cfg.modelScaleMultiplier,
+            morphWeights = cfg.morphWeights.toList(),
+            fpHandsMatrix = if (snapHasFpHandsMat) snapFpHandsMat.copyOf() else null,
+            buddyAvatarMatrix = if (snapHasBuddyMat) snapBuddyMat.copyOf() else null,
+            heldItemAssetPath = snapHeldItemPath,
+            heldItemMatrix = if (snapHasHeldItemMat) snapHeldItemMat.copyOf() else null,
+            cameraFovDeg = 46.0,
+            boneRotationsDeg = bones,
+        )
+    }
+
     fun loadWorldStationProp(station: WorldStation, buffer: java.nio.Buffer) {
         stationPropAssets.remove(station.id)?.let { (_, old) ->
             old.renderableEntities.forEach { stationEntityMap.remove(it) }
@@ -685,6 +862,26 @@ private class PetWorldEngineHolder(
         val asset = assetLoader.createAsset(buffer) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
+        // Compute static landmark transform ONCE instead of every frame
+        val rootInst = engine.transformManager.getInstance(asset.root)
+        if (rootInst != 0) {
+            val (extent, yaw) = when (station.id) {
+                "station_bed" -> 1.45f to 22f
+                "station_nap" -> 1.00f to -16f
+                "station_tidepool" -> 2.35f to 0f
+                else -> 1.0f to 0f
+            }
+            FilamentLightingHelper.writeNormalizedGroundTransform(
+                metrics = FilamentLightingHelper.extractGroundMetrics(asset),
+                targetExtentMeters = extent,
+                worldOffsetX = station.worldX,
+                worldOffsetY = 0f,
+                worldOffsetZ = station.worldZ,
+                yawDegrees = yaw,
+                outMatrix = staticStationBuf,
+            )
+            engine.transformManager.setTransform(rootInst, staticStationBuf)
+        }
         scene.addEntities(asset.entities)
         stationPropAssets[station.id] = station to asset
         asset.renderableEntities.forEach { stationEntityMap[it] = station }
@@ -696,9 +893,25 @@ private class PetWorldEngineHolder(
             scene.removeEntities(old.entities)
             assetLoader.destroyAsset(old)
         }
+        hiddenWorldItems.remove(kind)
         val asset = assetLoader.createAsset(buffer) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
+        val metrics = FilamentLightingHelper.extractGroundMetrics(asset)
+        worldItemMetrics[kind] = metrics
+        val rootInst = engine.transformManager.getInstance(asset.root)
+        if (rootInst != 0) {
+            FilamentLightingHelper.writeNormalizedGroundTransform(
+                metrics = metrics,
+                targetExtentMeters = kind.targetExtentM,
+                worldOffsetX = kind.homeX,
+                worldOffsetY = 0.05f,
+                worldOffsetZ = kind.homeZ,
+                yawDegrees = (kind.ordinal * 45f) % 360f,
+                outMatrix = itemMatrixBuf,
+            )
+            engine.transformManager.setTransform(rootInst, itemMatrixBuf)
+        }
         scene.addEntities(asset.entities)
         worldItemAssets[kind] = asset
         asset.renderableEntities.forEach { worldItemEntityMap[it] = kind }
@@ -726,6 +939,7 @@ private class PetWorldEngineHolder(
         val asset = assetLoader.createAsset(buffer) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
+        avatarMetrics = FilamentLightingHelper.extractGroundMetrics(asset)
         scene.addEntities(asset.entities)
         companionAvatarAsset = asset
     }
@@ -744,6 +958,7 @@ private class PetWorldEngineHolder(
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
             companionAvatarAsset = null
+            avatarMetrics = null
         }
         fpHandsAsset?.let { asset ->
             scene.removeEntities(asset.entities)
@@ -752,22 +967,21 @@ private class PetWorldEngineHolder(
         }
     }
 
-    fun loadEnvironment(buffer: java.nio.Buffer) {
+    fun loadEnvironment(envKey: String, buffer: java.nio.Buffer) {
         unloadEnvironment()
         val asset = assetLoader.createAsset(buffer) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
-        scene.addEntities(asset.entities)
-
         // Position environment stage so the center grass/sand surface sits right at y = 0.0
         val tm = engine.transformManager
         val rootInst = tm.getInstance(asset.root)
         if (rootInst != 0) {
-            val m = FloatArray(16)
-            Matrix.setIdentityM(m, 0)
-            tm.setTransform(rootInst, m)
+            Matrix.setIdentityM(staticStationBuf, 0)
+            tm.setTransform(rootInst, staticStationBuf)
         }
+        scene.addEntities(asset.entities)
         envAsset = asset
+        loadedEnvKey = envKey
     }
 
     fun unloadEnvironment() {
@@ -775,19 +989,48 @@ private class PetWorldEngineHolder(
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
             envAsset = null
+            loadedEnvKey = null
         }
     }
 
-    fun loadPal(buffer: java.nio.Buffer, isRealModel: Boolean): FilamentAsset {
+    fun loadPal(
+        palKey: String,
+        buffer: java.nio.Buffer,
+        isRealModel: Boolean,
+        eyeBitmap: android.graphics.Bitmap?,
+        shaderMode: ShaderVisualMode,
+        sunDirection: FloatArray,
+        accentColorRgb: FloatArray,
+    ): FilamentAsset {
+        val hadPrev = palAsset != null
         unloadPal()
+        if (hadPrev) {
+            engine.flushAndWait()
+        }
         val asset = assetLoader.createAsset(buffer)
             ?: throw IllegalStateException("gltfio could not parse Pal .glb")
         resourceLoader.loadResources(asset)
+        // Flush GL queue so 2048x2048 textures upload completely before freeing CPU source data or rendering frame 0
+        engine.flushAndWait()
         asset.releaseSourceData()
-        scene.addEntities(asset.entities)
-        palAsset = asset
+
+        val metrics = FilamentLightingHelper.extractGroundMetrics(asset)
+        palMetrics = metrics
         isRealPalModel = isRealModel
-        palEntitySet = asset.renderableEntities.toSet()
+        smoothPalWorldY = if (isRealModel) 0.22f else 0f
+
+        val tm = engine.transformManager
+        val rootInst = tm.getInstance(asset.root)
+        if (rootInst != 0) {
+            FilamentLightingHelper.writeNormalizedGroundTransform(
+                metrics = metrics,
+                targetExtentMeters = 1.08f,
+                worldOffsetY = smoothPalWorldY,
+                preferVerticalSpan = true,
+                outMatrix = palMatrixBuf,
+            )
+            tm.setTransform(rootInst, palMatrixBuf)
+        }
 
         val anim = asset.instance.animator
         val idleIdx = (0 until anim.animationCount).firstOrNull {
@@ -795,22 +1038,52 @@ private class PetWorldEngineHolder(
         } ?: 0
         currentClipIndex = idleIdx
         currentClipTimeSec = 0f
+        currentClipLoop = true
+        previousClipIndex = -1
+        previousClipTimeSec = 0f
+        previousClipLoop = true
+        crossFadeElapsedSec = 0f
+        finishedNotifiedForCurrentPlay = false
+        awaitingInitialClipSync = true
+
         if (anim.animationCount > 0) {
             anim.applyAnimation(idleIdx, 0f)
             anim.updateBoneMatrices()
         }
-        previousClipIndex = -1
-        crossFadeElapsedSec = 0f
-        finishedNotifiedForCurrentPlay = false
+
+        // Install PBR eye & UV1-masked brow shaders BEFORE adding entities to the live scene
+        shaderLib.captureOriginalMaterials(asset)
+        shaderLib.installEyeAtlasMaterial(asset, eyeBitmap)
+        shaderLib.updateEyeAtlasOffset(0f, 0f)
+        shaderLib.updateBrowVisibility(true)
+        if (shaderMode != ShaderVisualMode.PBR_NATIVE) {
+            shaderLib.applyShaderMode(
+                asset = asset,
+                mode = shaderMode,
+                sunDirection = sunDirection,
+                accentColorRgb = accentColorRgb,
+            )
+        }
+
+        scene.addEntities(asset.entities)
+        palAsset = asset
+        loadedPalKey = palKey
+        palEntitySet = asset.renderableEntities.toSet()
+        warmedFramesAfterPal = 0
         return asset
     }
 
     fun unloadPal() {
+        smoothHeadYawDeg = 0f
+        smoothHeadPitchDeg = 0f
+        lastHadMorphWeights = false
         shaderLib.restoreOriginalMaterials(palAsset)
         palAsset?.let { asset ->
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
             palAsset = null
+            loadedPalKey = null
+            palMetrics = null
             palEntitySet = emptySet()
         }
     }
@@ -820,6 +1093,7 @@ private class PetWorldEngineHolder(
         val asset = assetLoader.createAsset(buffer) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
+        propMetrics = FilamentLightingHelper.extractGroundMetrics(asset)
         scene.addEntities(asset.entities)
         propAsset = asset
         propAssetLabel = label
@@ -831,6 +1105,7 @@ private class PetWorldEngineHolder(
             scene.removeEntities(asset.entities)
             assetLoader.destroyAsset(asset)
             propAsset = null
+            propMetrics = null
             propAssetLabel = ""
         }
     }
@@ -850,6 +1125,8 @@ private class PetWorldEngineHolder(
             assetLoader.destroyAsset(asset)
         }
         worldItemAssets.clear()
+        worldItemMetrics.clear()
+        hiddenWorldItems.clear()
         worldItemEntityMap.clear()
         unloadPal()
         unloadEnvironment()
@@ -903,7 +1180,7 @@ private class PetWorldEngineHolder(
             actionState == PetActionState.SPLASH
 
         palAsset?.let { asset ->
-            palWorldY = when {
+            val targetPalY = when {
                 navController.isCarryingPal && navMode == CameraNavMode.FIRST_PERSON -> {
                     val eyeBobNow = if (kotlin.math.hypot(navController.moveInputX, navController.moveInputY) > 0.05f) {
                         sin(navController.walkBobClockSec) * 0.025f
@@ -931,32 +1208,59 @@ private class PetWorldEngineHolder(
                 actionState == PetActionState.SLEEP -> 0.24f
                 else -> 0.22f
             }
+            if (navController.isCarryingPal || abs(targetPalY - smoothPalWorldY) < 0.002f) {
+                smoothPalWorldY = targetPalY
+            } else {
+                smoothPalWorldY += (targetPalY - smoothPalWorldY) * (dtSec * 10f).coerceIn(0f, 1f)
+            }
+            palWorldY = smoothPalWorldY
 
             val rootInst = tm.getInstance(asset.root)
-            if (rootInst != 0) {
-                val transform = FilamentLightingHelper.buildNormalizedGroundTransform(
-                    asset = asset,
+            val cachedPalMetrics = palMetrics
+            if (rootInst != 0 && cachedPalMetrics != null) {
+                FilamentLightingHelper.writeNormalizedGroundTransform(
+                    metrics = cachedPalMetrics,
                     targetExtentMeters = 1.08f * cfg.modelScaleMultiplier,
                     worldOffsetX = palWorldX,
                     worldOffsetY = palWorldY,
                     worldOffsetZ = palWorldZ,
                     yawDegrees = palYaw,
                     preferVerticalSpan = true,
+                    outMatrix = palMatrixBuf,
                 )
-                tm.setTransform(rootInst, transform)
+                tm.setTransform(rootInst, palMatrixBuf)
             }
 
             val animator = asset.instance.animator
             val count = animator.animationCount
             if (count > 0) {
-                val safeIndex = cfg.selectedClipIndex.coerceIn(0, count - 1)
+                val rawIndex = cfg.selectedClipIndex.coerceIn(0, count - 1)
+                if (awaitingInitialClipSync) {
+                    if (rawIndex == currentClipIndex || actionState != PetActionState.IDLE) {
+                        awaitingInitialClipSync = false
+                    }
+                }
+                val safeIndex = if (awaitingInitialClipSync) currentClipIndex else rawIndex
                 if (safeIndex != currentClipIndex) {
+                    val prevCompleted = finishedNotifiedForCurrentPlay
+                    val prevWasLoop = currentClipLoop
                     previousClipIndex = currentClipIndex
                     previousClipTimeSec = currentClipTimeSec
+                    previousClipLoop = prevWasLoop
                     currentClipIndex = safeIndex
                     currentClipTimeSec = 0f
+                    currentClipLoop = cfg.loopEnabled
                     crossFadeElapsedSec = 0f
                     finishedNotifiedForCurrentPlay = false
+                    // Use fast crisp fade for chained/completed non-loop clips so Start->Loop never smears;
+                    // smoother fade for arbitrary Idle<->Walk<->Action state changes.
+                    activeCrossFadeDurationSec = if (prevCompleted || !prevWasLoop) {
+                        0.10f
+                    } else {
+                        maxOf(cfg.crossFadeDurationSec, 0.28f)
+                    }
+                } else {
+                    currentClipLoop = cfg.loopEnabled
                 }
 
                 val duration = animator.getAnimationDuration(currentClipIndex).coerceAtLeast(0.05f)
@@ -985,13 +1289,17 @@ private class PetWorldEngineHolder(
 
                 animator.applyAnimation(currentClipIndex, currentClipTimeSec)
 
-                val effectiveCrossFade = maxOf(cfg.crossFadeDurationSec, 0.36f)
-                if (previousClipIndex in 0 until count && effectiveCrossFade > 0.01f) {
+                if (previousClipIndex in 0 until count && activeCrossFadeDurationSec > 0.01f) {
                     crossFadeElapsedSec += dtSec
-                    if (crossFadeElapsedSec < effectiveCrossFade) {
+                    if (crossFadeElapsedSec < activeCrossFadeDurationSec) {
                         val prevDur = animator.getAnimationDuration(previousClipIndex).coerceAtLeast(0.05f)
-                        previousClipTimeSec = (previousClipTimeSec + dtSec * clipSpeed) % prevDur
-                        crossFadeAlpha = (crossFadeElapsedSec / effectiveCrossFade).coerceIn(0f, 1f)
+                        // Clamp non-looping outgoing clips to their end pose so Start/End never wrap back to frame 0!
+                        previousClipTimeSec = if (previousClipLoop) {
+                            (previousClipTimeSec + dtSec * clipSpeed) % prevDur
+                        } else {
+                            (previousClipTimeSec + dtSec * clipSpeed).coerceAtMost(prevDur)
+                        }
+                        crossFadeAlpha = (crossFadeElapsedSec / activeCrossFadeDurationSec).coerceIn(0f, 1f)
                         animator.applyCrossFade(previousClipIndex, previousClipTimeSec, crossFadeAlpha)
                     } else {
                         previousClipIndex = -1
@@ -999,12 +1307,13 @@ private class PetWorldEngineHolder(
                 }
             }
 
-            // Compute subtle smooth head look-at ONLY when standing calmly in Idle (never sideways during walks/actions)
+            // Compute subtle smooth head look-at ONLY when standing calmly in Idle & settled out of crossfade
             var targetHeadYaw = 0f
             var targetHeadPitch = 0f
             val canLookAt = headLookEnabled &&
                 actionState == PetActionState.IDLE &&
-                !navController.palWalkingToTarget
+                !navController.palWalkingToTarget &&
+                previousClipIndex == -1
             if (canLookAt) {
                 val lookTargetX: Float
                 val lookTargetY: Float
@@ -1041,14 +1350,15 @@ private class PetWorldEngineHolder(
             smoothHeadPitchDeg += (targetHeadPitch - smoothHeadPitchDeg) * headLerp
 
             // Keep Pet World strictly free of Studio pose/tentacle overrides; apply only gentle Idle head look-at.
-            lastCustomAnimName = null
-            PoseAndGlbParser.applyBoneOverrides(
-                engine = engine,
-                asset = asset,
-                boneOverrides = emptyMap(),
-                headLookYawDeg = smoothHeadYawDeg,
-                headLookPitchDeg = smoothHeadPitchDeg,
-            )
+            if (abs(smoothHeadYawDeg) >= 0.05f || abs(smoothHeadPitchDeg) >= 0.05f) {
+                PoseAndGlbParser.applyBoneOverrides(
+                    engine = engine,
+                    asset = asset,
+                    boneOverrides = emptyMap(),
+                    headLookYawDeg = smoothHeadYawDeg,
+                    headLookPitchDeg = smoothHeadPitchDeg,
+                )
+            }
             if (count > 0 || asset.instance.skinCount > 0) {
                 animator.updateBoneMatrices()
             }
@@ -1067,7 +1377,11 @@ private class PetWorldEngineHolder(
             eyeV = effectiveExpr.vOffset
             shaderLib.updateEyeAtlasOffset(eyeU, eyeV)
             shaderLib.updateBrowVisibility(showBrows)
-            FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
+            val hasMorphsNow = cfg.morphWeights.isNotEmpty()
+            if (hasMorphsNow || lastHadMorphWeights) {
+                FilamentLightingHelper.applyMorphWeights(engine, asset, cfg.morphWeights)
+                lastHadMorphWeights = hasMorphsNow
+            }
         }
 
         // Update 3D care prop aligned cleanly relative to Gloopie's facing direction
@@ -1091,7 +1405,8 @@ private class PetWorldEngineHolder(
                 propAnim.updateBoneMatrices()
             }
             val rootInst = tm.getInstance(prop.root)
-            if (rootInst != 0) {
+            val cachedPropMetrics = propMetrics
+            if (rootInst != 0 && cachedPropMetrics != null) {
                 val grounded = isCushion || isBed
                 val isFood = isCake || propAssetLabel.contains("berry", ignoreCase = true)
                 val bob = when {
@@ -1125,8 +1440,8 @@ private class PetWorldEngineHolder(
                     isSponge -> palFwdZ * 0.50f
                     else -> palFwdZ * 0.46f
                 }
-                val transform = FilamentLightingHelper.buildNormalizedGroundTransform(
-                    asset = prop,
+                FilamentLightingHelper.writeNormalizedGroundTransform(
+                    metrics = cachedPropMetrics,
                     targetExtentMeters = when {
                         isBed -> 1.35f
                         isCushion -> 0.96f
@@ -1138,33 +1453,9 @@ private class PetWorldEngineHolder(
                     worldOffsetY = outPropY,
                     worldOffsetZ = outPropZ,
                     yawDegrees = outPropYaw,
+                    outMatrix = propMatrixBuf,
                 )
-                tm.setTransform(rootInst, transform)
-            }
-        }
-
-        // Update permanent station furniture (Bed, Cushion, Water Pool)
-        stationPropAssets.forEach { (stationId, pair) ->
-            val (station, stAsset) = pair
-            val rootInst = tm.getInstance(stAsset.root)
-            if (rootInst != 0) {
-                val (extent, yaw) = when (stationId) {
-                    "station_bed" -> 1.45f to 22f
-                    "station_nap" -> 1.00f to -16f
-                    "station_tidepool" -> 2.35f to 0f
-                    else -> 1.0f to 0f
-                }
-                tm.setTransform(
-                    rootInst,
-                    FilamentLightingHelper.buildNormalizedGroundTransform(
-                        asset = stAsset,
-                        targetExtentMeters = extent,
-                        worldOffsetX = station.worldX,
-                        worldOffsetY = 0f,
-                        worldOffsetZ = station.worldZ,
-                        yawDegrees = yaw,
-                    ),
-                )
+                tm.setTransform(rootInst, propMatrixBuf)
             }
         }
 
@@ -1175,18 +1466,20 @@ private class PetWorldEngineHolder(
         val playerYawDeg = Math.toDegrees(navController.playerYawRad.toDouble()).toFloat()
         val playerPitchDeg = Math.toDegrees(navController.lookPitchRad.toDouble()).toFloat()
 
-        var outHeldItemPath: String? = null
-        var outHeldItemMatrix: FloatArray? = null
-        var outBuddyAvatarMatrix: FloatArray? = null
-        var outFpHandsMatrix: FloatArray? = null
+        snapHeldItemPath = null
+        snapHasHeldItemMat = false
+        snapHasBuddyMat = false
+        snapHasFpHandsMat = false
 
         worldItemAssets.forEach { (kind, itemAsset) ->
             val rootInst = tm.getInstance(itemAsset.root)
-            if (rootInst != 0) {
+            val metrics = worldItemMetrics[kind]
+            if (rootInst != 0 && metrics != null) {
                 if (navController.heldWorldItem == kind) {
-                    val m = when (navMode) {
+                    hiddenWorldItems.remove(kind)
+                    when (navMode) {
                         CameraNavMode.FIRST_PERSON -> computeHeldCameraMatrix(
-                            asset = itemAsset,
+                            metrics = metrics,
                             targetExtentMeters = kind.targetExtentM * 0.72f,
                             eyeX = navController.playerX,
                             eyeY = 1.12f + eyeBobForHold,
@@ -1197,58 +1490,62 @@ private class PetWorldEngineHolder(
                             localY = -0.14f + sin(worldClockSec * 2.8f) * 0.01f,
                             localZ = -0.44f,
                             spinDeg = (worldClockSec * 55f) % 360f,
+                            outMatrix = itemMatrixBuf,
                         )
-                        CameraNavMode.THIRD_PERSON -> FilamentLightingHelper.buildNormalizedGroundTransform(
-                            asset = itemAsset,
+                        CameraNavMode.THIRD_PERSON -> FilamentLightingHelper.writeNormalizedGroundTransform(
+                            metrics = metrics,
                             targetExtentMeters = kind.targetExtentM * 0.85f,
                             worldOffsetX = navController.playerX - cos(navController.playerYawRad) * 0.24f + sin(navController.playerYawRad) * 0.24f,
                             worldOffsetY = 0.56f,
                             worldOffsetZ = navController.playerZ + sin(navController.playerYawRad) * 0.24f + cos(navController.playerYawRad) * 0.24f,
                             yawDegrees = (worldClockSec * 65f) % 360f,
+                            outMatrix = itemMatrixBuf,
                         )
-                        CameraNavMode.ORBIT -> FilamentLightingHelper.buildNormalizedGroundTransform(
-                            asset = itemAsset,
+                        CameraNavMode.ORBIT -> FilamentLightingHelper.writeNormalizedGroundTransform(
+                            metrics = metrics,
                             targetExtentMeters = kind.targetExtentM,
                             worldOffsetX = palWorldX + 0.72f,
                             worldOffsetY = 0.72f + abs(sin(worldClockSec * 3.0f)) * 0.08f,
                             worldOffsetZ = palWorldZ + 0.56f,
                             yawDegrees = (worldClockSec * 80f) % 360f,
+                            outMatrix = itemMatrixBuf,
                         )
                     }
-                    tm.setTransform(rootInst, m)
-                    outHeldItemPath = kind.assetPath
-                    outHeldItemMatrix = m.copyOf()
+                    tm.setTransform(rootInst, itemMatrixBuf)
+                    snapHeldItemPath = kind.assetPath
+                    System.arraycopy(itemMatrixBuf, 0, snapHeldItemMat, 0, 16)
+                    snapHasHeldItemMat = true
                 } else if (navController.isWorldItemAvailableOnGround(kind, nowMs)) {
+                    hiddenWorldItems.remove(kind)
                     val itemHover = 0.05f + abs(sin(worldClockSec * 2.2f + kind.ordinal)) * 0.03f
-                    tm.setTransform(
-                        rootInst,
-                        FilamentLightingHelper.buildNormalizedGroundTransform(
-                            asset = itemAsset,
-                            targetExtentMeters = kind.targetExtentM,
-                            worldOffsetX = kind.homeX,
-                            worldOffsetY = itemHover,
-                            worldOffsetZ = kind.homeZ,
-                            yawDegrees = (worldClockSec * 32f + kind.ordinal * 45f) % 360f,
-                        ),
+                    FilamentLightingHelper.writeNormalizedGroundTransform(
+                        metrics = metrics,
+                        targetExtentMeters = kind.targetExtentM,
+                        worldOffsetX = kind.homeX,
+                        worldOffsetY = itemHover,
+                        worldOffsetZ = kind.homeZ,
+                        yawDegrees = (worldClockSec * 32f + kind.ordinal * 45f) % 360f,
+                        outMatrix = itemMatrixBuf,
                     )
-                } else {
-                    tm.setTransform(
-                        rootInst,
-                        FilamentLightingHelper.buildNormalizedGroundTransform(
-                            asset = itemAsset,
-                            targetExtentMeters = kind.targetExtentM,
-                            worldOffsetX = kind.homeX,
-                            worldOffsetY = -20f,
-                            worldOffsetZ = kind.homeZ,
-                        ),
+                    tm.setTransform(rootInst, itemMatrixBuf)
+                } else if (hiddenWorldItems.add(kind)) {
+                    FilamentLightingHelper.writeNormalizedGroundTransform(
+                        metrics = metrics,
+                        targetExtentMeters = kind.targetExtentM,
+                        worldOffsetX = kind.homeX,
+                        worldOffsetY = -20f,
+                        worldOffsetZ = kind.homeZ,
+                        outMatrix = itemMatrixBuf,
                     )
+                    tm.setTransform(rootInst, itemMatrixBuf)
                 }
             }
         }
 
         // Update 3P Gray Companion Avatar or 1P Foreground Gray Hands
         companionAvatarAsset?.let { av ->
-            if (navMode == CameraNavMode.THIRD_PERSON) {
+            val avMetrics = avatarMetrics
+            if (navMode == CameraNavMode.THIRD_PERSON && avMetrics != null) {
                 val rootInst = tm.getInstance(av.root)
                 if (rootInst != 0) {
                     val walkBob = if (kotlin.math.hypot(navController.moveInputX, navController.moveInputY) > 0.05f) {
@@ -1256,16 +1553,18 @@ private class PetWorldEngineHolder(
                     } else 0f
                     val reachShift = if (navController.handReachTimerSec > 0f) 0.14f else 0f
                     val yawDeg = Math.toDegrees(navController.playerYawRad.toDouble()).toFloat()
-                    val m = FilamentLightingHelper.buildNormalizedGroundTransform(
-                        asset = av,
+                    FilamentLightingHelper.writeNormalizedGroundTransform(
+                        metrics = avMetrics,
                         targetExtentMeters = 1.25f,
                         worldOffsetX = navController.playerX + kotlin.math.sin(navController.playerYawRad) * reachShift,
                         worldOffsetY = walkBob,
                         worldOffsetZ = navController.playerZ + kotlin.math.cos(navController.playerYawRad) * reachShift,
                         yawDegrees = yawDeg,
+                        outMatrix = avatarMatrixBuf,
                     )
-                    tm.setTransform(rootInst, m)
-                    outBuddyAvatarMatrix = m.copyOf()
+                    tm.setTransform(rootInst, avatarMatrixBuf)
+                    System.arraycopy(avatarMatrixBuf, 0, snapBuddyMat, 0, 16)
+                    snapHasBuddyMat = true
                 }
             }
         }
@@ -1283,27 +1582,45 @@ private class PetWorldEngineHolder(
                     val yawDeg = Math.toDegrees(navController.playerYawRad.toDouble()).toFloat()
                     val pitchDeg = Math.toDegrees(navController.lookPitchRad.toDouble()).toFloat()
 
-                    val m = FloatArray(16)
-                    Matrix.setIdentityM(m, 0)
-                    Matrix.translateM(m, 0, navController.playerX, 1.12f + eyeBob, navController.playerZ)
-                    Matrix.rotateM(m, 0, yawDeg + 180f, 0f, 1f, 0f)
-                    Matrix.rotateM(m, 0, pitchDeg, 1f, 0f, 0f)
-                    Matrix.translateM(m, 0, 0f, -0.048f + idleSwayY, -0.28f - reachFwd)
-                    Matrix.scaleM(m, 0, 0.30f, 0.32f, 0.55f)
-                    tm.setTransform(rootInst, m)
-                    outFpHandsMatrix = m.copyOf()
+                    Matrix.setIdentityM(fpHandsMatrixBuf, 0)
+                    Matrix.translateM(fpHandsMatrixBuf, 0, navController.playerX, 1.12f + eyeBob, navController.playerZ)
+                    Matrix.rotateM(fpHandsMatrixBuf, 0, yawDeg + 180f, 0f, 1f, 0f)
+                    Matrix.rotateM(fpHandsMatrixBuf, 0, pitchDeg, 1f, 0f, 0f)
+                    Matrix.translateM(fpHandsMatrixBuf, 0, 0f, -0.048f + idleSwayY, -0.28f - reachFwd)
+                    Matrix.scaleM(fpHandsMatrixBuf, 0, 0.30f, 0.32f, 0.55f)
+                    tm.setTransform(rootInst, fpHandsMatrixBuf)
+                    System.arraycopy(fpHandsMatrixBuf, 0, snapFpHandsMat, 0, 16)
+                    snapHasFpHandsMat = true
                 }
             }
         }
+
+        // Update lightweight scalar snapshot state (zero heap allocations on live frames!)
+        snapPalX = palWorldX
+        snapPalY = palWorldY
+        snapPalZ = palWorldZ
+        snapPalYaw = palYaw
+        snapCrossFadeAlpha = crossFadeAlpha
+        snapEyeU = eyeU
+        snapEyeV = eyeV
+        snapHideBrows = hideBrowsSample
+        snapPropX = outPropX
+        snapPropY = outPropY
+        snapPropZ = outPropZ
+        snapPropYaw = outPropYaw
+        snapCamEye[0] = cameraEye[0].toFloat(); snapCamEye[1] = cameraEye[1].toFloat(); snapCamEye[2] = cameraEye[2].toFloat()
+        snapCamCenter[0] = cameraCenter[0].toFloat(); snapCamCenter[1] = cameraCenter[1].toFloat(); snapCamCenter[2] = cameraCenter[2].toFloat()
+        snapCamUp[0] = cameraUp[0].toFloat(); snapCamUp[1] = cameraUp[1].toFloat(); snapCamUp[2] = cameraUp[2].toFloat()
+
+        if (!captureSample) return null
 
         val boneSnapshot = linkedMapOf<String, FloatArray>()
         if (abs(smoothHeadYawDeg) > 0.1f || abs(smoothHeadPitchDeg) > 0.1f) {
             boneSnapshot["neck"] = floatArrayOf(smoothHeadPitchDeg * 0.42f, smoothHeadYawDeg * 0.42f, 0f)
             boneSnapshot["head"] = floatArrayOf(smoothHeadPitchDeg * 0.58f, smoothHeadYawDeg * 0.58f, 0f)
         }
-
-        val builtSample = RecordedFrameSample(
-            timeSec = if (captureSample) recordClockSec else 0f,
+        return RecordedFrameSample(
+            timeSec = recordClockSec,
             palX = palWorldX,
             palY = palWorldY,
             palZ = palWorldZ,
@@ -1321,25 +1638,23 @@ private class PetWorldEngineHolder(
             propZ = outPropZ,
             propYawDeg = outPropYaw,
             propClipTimeSec = propClockSec,
-            cameraEye = floatArrayOf(cameraEye[0].toFloat(), cameraEye[1].toFloat(), cameraEye[2].toFloat()),
-            cameraCenter = floatArrayOf(cameraCenter[0].toFloat(), cameraCenter[1].toFloat(), cameraCenter[2].toFloat()),
-            cameraUp = floatArrayOf(cameraUp[0].toFloat(), cameraUp[1].toFloat(), cameraUp[2].toFloat()),
+            cameraEye = snapCamEye.copyOf(),
+            cameraCenter = snapCamCenter.copyOf(),
+            cameraUp = snapCamUp.copyOf(),
             hideBrows = hideBrowsSample,
             palScaleMultiplier = cfg.modelScaleMultiplier,
             morphWeights = cfg.morphWeights.toList(),
-            fpHandsMatrix = outFpHandsMatrix,
-            buddyAvatarMatrix = outBuddyAvatarMatrix,
-            heldItemAssetPath = outHeldItemPath,
-            heldItemMatrix = outHeldItemMatrix,
+            fpHandsMatrix = if (snapHasFpHandsMat) snapFpHandsMat.copyOf() else null,
+            buddyAvatarMatrix = if (snapHasBuddyMat) snapBuddyMat.copyOf() else null,
+            heldItemAssetPath = snapHeldItemPath,
+            heldItemMatrix = if (snapHasHeldItemMat) snapHeldItemMat.copyOf() else null,
             cameraFovDeg = 46.0,
             boneRotationsDeg = boneSnapshot,
         )
-        lastCapturedSample = builtSample
-        return if (captureSample) builtSample else null
     }
 
     private fun computeHeldCameraMatrix(
-        asset: FilamentAsset,
+        metrics: FilamentLightingHelper.CachedGroundMetrics,
         targetExtentMeters: Float,
         eyeX: Float,
         eyeY: Float,
@@ -1350,21 +1665,17 @@ private class PetWorldEngineHolder(
         localY: Float,
         localZ: Float,
         spinDeg: Float,
-    ): FloatArray {
-        val box = asset.boundingBox
-        val he = box.halfExtent
-        val center = box.center
-        val span = maxOf(he[0] * 2f, he[1] * 2f, he[2] * 2f).coerceAtLeast(1e-4f)
-        val s = targetExtentMeters / span
-        val m = FloatArray(16)
-        Matrix.setIdentityM(m, 0)
-        Matrix.translateM(m, 0, eyeX, eyeY, eyeZ)
-        Matrix.rotateM(m, 0, yawDeg + 180f, 0f, 1f, 0f)
-        Matrix.rotateM(m, 0, pitchDeg, 1f, 0f, 0f)
-        Matrix.translateM(m, 0, localX, localY, localZ)
-        Matrix.rotateM(m, 0, spinDeg, 0f, 1f, 0f)
-        Matrix.scaleM(m, 0, s, s, s)
-        Matrix.translateM(m, 0, -center[0], -center[1], -center[2])
-        return m
+        outMatrix: FloatArray,
+    ) {
+        val s = targetExtentMeters / metrics.maxSpan
+        val centerY = metrics.minY + metrics.verticalSpan * 0.5f
+        Matrix.setIdentityM(outMatrix, 0)
+        Matrix.translateM(outMatrix, 0, eyeX, eyeY, eyeZ)
+        Matrix.rotateM(outMatrix, 0, yawDeg + 180f, 0f, 1f, 0f)
+        Matrix.rotateM(outMatrix, 0, pitchDeg, 1f, 0f, 0f)
+        Matrix.translateM(outMatrix, 0, localX, localY, localZ)
+        Matrix.rotateM(outMatrix, 0, spinDeg, 0f, 1f, 0f)
+        Matrix.scaleM(outMatrix, 0, s, s, s)
+        Matrix.translateM(outMatrix, 0, -metrics.centerX, -centerY, -metrics.centerZ)
     }
 }

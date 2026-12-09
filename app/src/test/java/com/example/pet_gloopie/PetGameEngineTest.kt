@@ -150,6 +150,48 @@ class PetGameEngineTest {
                 energyStat = 80f,
             ),
         )
+        // Low energy while awake uses half-lidded CALM (not shut SLEEPY), reserving shut eyes for SLEEP & blinks
+        assertEquals(
+            PalEyeExpression.CALM,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.IDLE,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = false,
+                clockSec = 1.0f,
+                moodStat = 85f,
+                energyStat = 15f,
+            ),
+        )
+        assertEquals(
+            PalEyeExpression.SLEEPY,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.SLEEP,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = false,
+                clockSec = 1.0f,
+                energyStat = 15f,
+            ),
+        )
+        assertEquals(
+            PalEyeExpression.SLEEPY,
+            FilamentLightingHelper.resolveEffectiveEyeExpression(
+                actionState = PetActionState.IDLE,
+                overrideExpression = PalEyeExpression.AUTO,
+                autoBlinkEnabled = true,
+                clockSec = 3.85f,
+                energyStat = 85f,
+            ),
+        )
+    }
+
+    @Test
+    fun firstPersonDefaultWalkSpeedIncreased() {
+        val nav = com.example.pet_gloopie.render.WorldNavigationController()
+        assertTrue(com.example.pet_gloopie.render.WorldNavigationController.BASE_PLAYER_WALK_SPEED_MPS >= 2.0f)
+        val startZ = nav.playerZ
+        nav.moveInputY = 1.0f
+        nav.step(1.0f, com.example.pet_gloopie.model.CameraNavMode.FIRST_PERSON)
+        assertTrue(kotlin.math.abs(nav.playerZ - startZ) >= 2.0f)
     }
 
     @Test

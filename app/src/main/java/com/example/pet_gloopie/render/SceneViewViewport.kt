@@ -39,8 +39,10 @@ import io.github.sceneview.rememberEnvironmentLoader
 import io.github.sceneview.rememberMaterialLoader
 import io.github.sceneview.rememberModelLoader
 import io.github.sceneview.rememberOnGestureListener
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 /**
  * **Prototype 3: Declarative SceneView 4.x Compose Viewport**.
@@ -123,8 +125,8 @@ fun SceneViewViewport(
         val t0 = System.currentTimeMillis()
         val oldInstance = palInstance
 
-        runCatching {
-            val buf = assetCatalog.readPalGlbBytes(targetPal)
+        runCatchingCancellable {
+            val buf = withContext(Dispatchers.IO) { assetCatalog.readPalGlbBytes(targetPal) }
             val inst = modelLoader.createModelInstance(buf)
             palInstance = inst
 
@@ -165,8 +167,8 @@ fun SceneViewViewport(
             return@LaunchedEffect
         }
 
-        runCatching {
-            val buf = assetCatalog.readAssetBytes(path)
+        runCatchingCancellable {
+            val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes(path) }
             val newEnv = modelLoader.createModelInstance(buf)
             envInstance = newEnv
             if (oldEnv != null && oldEnv !== newEnv) {

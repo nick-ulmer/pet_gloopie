@@ -229,7 +229,8 @@ object FilamentLightingHelper {
         view.isShadowingEnabled = true
         view.shadowType = View.ShadowType.PCF
         view.antiAliasing = View.AntiAliasing.FXAA
-        view.dithering = View.Dithering.TEMPORAL
+        // Avoid TEMPORAL dithering on tiled mobile GPUs (prevents tile-seam flicker on startup asset swaps)
+        view.dithering = View.Dithering.NONE
     }
 
     /**
@@ -349,6 +350,51 @@ object FilamentLightingHelper {
      * Unreal Engine exports often arrive 100x too large (centimeters -> meters) or with an offset
      * root pivot. Normalizing against `asset.boundingBox` keeps Gloopie consistent on screen!
      */
+    data class CachedGroundMetrics(
+        val centerX: Float,
+        val minY: Float,
+        val centerZ: Float,
+        val verticalSpan: Float,
+        val maxSpan: Float,
+    )
+
+    fun extractGroundMetrics(asset: FilamentAsset): CachedGroundMetrics {
+        val box = asset.boundingBox
+        val half = box.halfExtent
+        val center = box.center
+        val maxSpan = max(half[0] * 2f, max(half[1] * 2f, half[2] * 2f)).coerceAtLeast(1e-4f)
+        val verticalSpan = (half[1] * 2f).coerceAtLeast(maxSpan * 0.45f)
+        return CachedGroundMetrics(
+            centerX = center[0],
+            minY = center[1] - half[1],
+            centerZ = center[2],
+            verticalSpan = verticalSpan,
+            maxSpan = maxSpan,
+        )
+    }
+
+    fun writeNormalizedGroundTransform(
+        metrics: CachedGroundMetrics,
+        targetExtentMeters: Float,
+        worldOffsetX: Float = 0f,
+        worldOffsetY: Float = 0f,
+        worldOffsetZ: Float = 0f,
+        yawDegrees: Float = 0f,
+        preferVerticalSpan: Boolean = false,
+        outMatrix: FloatArray,
+    ): FloatArray {
+        val referenceSpan = if (preferVerticalSpan) metrics.verticalSpan else metrics.maxSpan
+        val scale = targetExtentMeters / referenceSpan
+        Matrix.setIdentityM(outMatrix, 0)
+        Matrix.translateM(outMatrix, 0, worldOffsetX, worldOffsetY, worldOffsetZ)
+        if (yawDegrees != 0f) {
+            Matrix.rotateM(outMatrix, 0, yawDegrees, 0f, 1f, 0f)
+        }
+        Matrix.scaleM(outMatrix, 0, scale, scale, scale)
+        Matrix.translateM(outMatrix, 0, -metrics.centerX, -metrics.minY, -metrics.centerZ)
+        return outMatrix
+    }
+
     fun buildNormalizedGroundTransform(
         asset: FilamentAsset,
         targetExtentMeters: Float,
@@ -357,26 +403,18 @@ object FilamentLightingHelper {
         worldOffsetZ: Float = 0f,
         yawDegrees: Float = 0f,
         preferVerticalSpan: Boolean = false,
+        outMatrix: FloatArray = FloatArray(16),
     ): FloatArray {
-        val box = asset.boundingBox
-        val half = box.halfExtent
-        val center = box.center
-        val maxSpan = max(half[0] * 2f, max(half[1] * 2f, half[2] * 2f)).coerceAtLeast(1e-4f)
-        val verticalSpan = (half[1] * 2f).coerceAtLeast(maxSpan * 0.45f)
-        val referenceSpan = if (preferVerticalSpan) verticalSpan else maxSpan
-        val scale = targetExtentMeters / referenceSpan
-        val minY = center[1] - half[1]
-
-        // Compose M = Translate(worldOffset) * RotateY(yaw) * Scale(s) * Translate(-centerX, -minY, -centerZ)
-        val m = FloatArray(16)
-        Matrix.setIdentityM(m, 0)
-        Matrix.translateM(m, 0, worldOffsetX, worldOffsetY, worldOffsetZ)
-        if (yawDegrees != 0f) {
-            Matrix.rotateM(m, 0, yawDegrees, 0f, 1f, 0f)
-        }
-        Matrix.scaleM(m, 0, scale, scale, scale)
-        Matrix.translateM(m, 0, -center[0], -minY, -center[2])
-        return m
+        return writeNormalizedGroundTransform(
+            metrics = extractGroundMetrics(asset),
+            targetExtentMeters = targetExtentMeters,
+            worldOffsetX = worldOffsetX,
+            worldOffsetY = worldOffsetY,
+            worldOffsetZ = worldOffsetZ,
+            yawDegrees = yawDegrees,
+            preferVerticalSpan = preferVerticalSpan,
+            outMatrix = outMatrix,
+        )
     }
 
     /**
@@ -489,7 +527,7 @@ object FilamentLightingHelper {
         }
 
         val blinkCycle = clockSec % 4.0f
-        val isNaturalBlink = autoBlinkEnabled && blinkCycle in 3.74f..3.88f
+        val isNaturalBlink = autoBlinkEnabled && blinkCycle in 3.80f..3.94f
 
         return when {
             actionState == PetActionState.PICKED_UP -> PalEyeExpression.TEARY
@@ -501,7 +539,8 @@ object FilamentLightingHelper {
             actionState == PetActionState.ATTACK -> PalEyeExpression.FIERCE
             actionState == PetActionState.EAT -> if (isNaturalBlink) PalEyeExpression.SLEEPY else PalEyeExpression.NORMAL
             isNaturalBlink -> PalEyeExpression.SLEEPY
-            actionState == PetActionState.IDLE && energyStat < 25f -> PalEyeExpression.SLEEPY
+            // Use open half-lidded CALM eyes when tired while awake so eyes never stay stuck shut outside SLEEP
+            actionState == PetActionState.IDLE && energyStat < 25f -> PalEyeExpression.CALM
             actionState == PetActionState.IDLE && moodStat < 35f -> PalEyeExpression.CALM
             else -> PalEyeExpression.NORMAL
         }

@@ -43,6 +43,7 @@ import com.example.pet_gloopie.model.TentacleCurlPreset
 import com.example.pet_gloopie.model.TimeOfDayMode
 import com.example.pet_gloopie.model.WorldItemKind
 import com.example.pet_gloopie.model.WorldStation
+import com.example.pet_gloopie.render.FilamentShaderLibrary
 import com.example.pet_gloopie.render.WorldNavigationController
 import java.io.File
 import java.util.UUID
@@ -175,6 +176,9 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshCatalogs()
+        viewModelScope.launch(Dispatchers.Default) {
+            FilamentShaderLibrary.prewarmEyeAndBrowPackages()
+        }
         viewModelScope.launch(Dispatchers.IO) {
             captureManager.migrateLegacyExportsAndPurgeAppPrivate()
         }
@@ -664,7 +668,7 @@ class PetViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setWalkSpeedScale(scale: Float) {
-        val clamped = scale.coerceIn(0.30f, 2.0f)
+        val clamped = scale.coerceIn(0.30f, 3.0f)
         navController.moveSpeedScale = clamped
         _uiState.update { it.copy(walkSpeedScale = clamped) }
         viewModelScope.launch { preferencesRepo.saveWalkSpeedScale(clamped) }

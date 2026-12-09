@@ -12,6 +12,16 @@ import com.google.android.filament.android.TextureHelper
 import com.google.android.filament.filamat.MaterialBuilder
 import com.google.android.filament.gltfio.FilamentAsset
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
+
+/**
+ * Runs [block] and propagates coroutine [CancellationException]s instead of treating composed effect
+ * cancellation as a runtime failure.
+ */
+internal inline fun <R> runCatchingCancellable(block: () -> R): Result<R> =
+    runCatching(block).onFailure { err ->
+        if (err is CancellationException) throw err
+    }
 
 /**
  * Runtime shader compiler & material override manager powered by `filamat-android` ([MaterialBuilder]).
@@ -41,6 +51,8 @@ class FilamentShaderLibrary(private val engine: Engine) {
     private var hiddenBrowMaterial: Material? = null
     private var hiddenBrowInstance: MaterialInstance? = null
     private var lastBrowsVisible: Boolean? = null
+    private var lastAppliedEyeU: Float = Float.NaN
+    private var lastAppliedEyeV: Float = Float.NaN
     private var activeEyeAtlasTexture: Texture? = null
     private var activeEyeAtlasInstance: MaterialInstance? = null
     private var activeBrowMaskedInstance: MaterialInstance? = null
@@ -289,11 +301,16 @@ class FilamentShaderLibrary(private val engine: Engine) {
     }
 
     private fun compilePackage(builder: MaterialBuilder): Material {
-        val pkg = builder.build()
-        check(pkg.isValid) { "Filament MaterialBuilder failed to compile material package." }
-        val buf: ByteBuffer = pkg.buffer
+        val bytes = compilePackageToBytes(builder)
+        return buildMaterialFromBytes(bytes)
+    }
+
+    private fun buildMaterialFromBytes(bytes: ByteArray): Material {
+        val direct = ByteBuffer.allocateDirect(bytes.size)
+        direct.put(bytes)
+        direct.rewind()
         val mat = Material.Builder()
-            .payload(buf, buf.remaining())
+            .payload(direct, bytes.size)
             .build(engine)
         compiledMaterials.add(mat)
         return mat
@@ -333,6 +350,8 @@ class FilamentShaderLibrary(private val engine: Engine) {
         }
         swappedBrowOriginals.clear()
         lastBrowsVisible = null
+        lastAppliedEyeU = Float.NaN
+        lastAppliedEyeV = Float.NaN
 
         for ((entity, mats) in originalMaterials) {
             val rInst = rm.getInstance(entity)
@@ -356,8 +375,29 @@ class FilamentShaderLibrary(private val engine: Engine) {
         activeEyeAtlasInstance = null
         activeBrowMaskedInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
         activeBrowMaskedInstance = null
+        lastAppliedEyeU = Float.NaN
+        lastAppliedEyeV = Float.NaN
+        lastBrowsVisible = null
         activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
         activeEyeAtlasTexture = null
+    }
+
+    /**
+     * Instantiates the pre-compiled eye/brow materials on the active [Engine] (<1ms when
+     * [prewarmEyeAndBrowPackages] has already compiled bytecode on a background thread).
+     */
+    fun prewarmEyeAndBrowMaterials() {
+        if (isDestroyed) return
+        if (eyeAtlasMaterial == null) {
+            eyeAtlasMaterial = buildEyeAtlasMaterial()
+        }
+        if (browMaskedMaterial == null) {
+            browMaskedMaterial = buildBrowMaskedMaterial()
+        }
+        if (hiddenBrowInstance == null) {
+            val mat = hiddenBrowMaterial ?: buildHiddenBrowMaterial().also { hiddenBrowMaterial = it }
+            hiddenBrowInstance = mat.createInstance()
+        }
     }
 
     /**
@@ -369,6 +409,8 @@ class FilamentShaderLibrary(private val engine: Engine) {
         if (isDestroyed || eyeBitmap == null) return null
         swappedBrowOriginals.clear()
         lastBrowsVisible = null
+        lastAppliedEyeU = 0.0f
+        lastAppliedEyeV = 0.0f
 
         val rm = engine.renderableManager
         for (entity in asset.renderableEntities) {
@@ -443,6 +485,9 @@ class FilamentShaderLibrary(private val engine: Engine) {
 
     fun updateEyeAtlasOffset(uOffset: Float, vOffset: Float) {
         if (isDestroyed) return
+        if (uOffset == lastAppliedEyeU && vOffset == lastAppliedEyeV) return
+        lastAppliedEyeU = uOffset
+        lastAppliedEyeV = vOffset
         activeEyeAtlasInstance?.setParameter("uvOffset", uOffset, vOffset)
         activeBrowMaskedInstance?.setParameter("uvOffset", uOffset, vOffset)
     }
@@ -474,86 +519,27 @@ class FilamentShaderLibrary(private val engine: Engine) {
     }
 
     private fun buildBrowMaskedMaterial(): Material {
-        val builder = MaterialBuilder()
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(MaterialBuilder.TargetApi.OPENGL)
-            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-            .name("GloopieBrowUv1Mask")
-            .shading(MaterialBuilder.Shading.LIT)
-            .blending(MaterialBuilder.BlendingMode.MASKED)
-            .maskThreshold(0.5f)
-            .doubleSided(true)
-            .require(MaterialBuilder.VertexAttribute.UV1)
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "uvOffset")
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    prepareMaterial(material);
-                    vec2 uv1 = vec2(getUV1().x, 1.0 - getUV1().y);
-                    vec2 cell = materialParams.uvOffset;
-                    float inCell = step(cell.x - 0.002, uv1.x) * step(uv1.x, cell.x + 0.502) *
-                                   step(cell.y - 0.002, uv1.y) * step(uv1.y, cell.y + 0.252);
-                    material.baseColor = vec4(0.0, 0.0, 0.0, inCell);
-                    material.roughness = 1.0;
-                    material.metallic = 0.0;
-                    material.reflectance = 0.0;
-                }
-                """.trimIndent()
-            )
-        return compilePackage(builder)
+        val bytes = synchronized(packageLock) {
+            cachedBrowMaskedPackageBytes ?: compilePackageToBytes(createBrowMaskedMaterialBuilder())
+                .also { cachedBrowMaskedPackageBytes = it }
+        }
+        return buildMaterialFromBytes(bytes)
     }
 
     private fun buildHiddenBrowMaterial(): Material {
-        val builder = MaterialBuilder()
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(MaterialBuilder.TargetApi.OPENGL)
-            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-            .name("GloopieHiddenBrow")
-            .shading(MaterialBuilder.Shading.UNLIT)
-            .blending(MaterialBuilder.BlendingMode.MASKED)
-            .maskThreshold(0.5f)
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    prepareMaterial(material);
-                    material.baseColor = vec4(0.0);
-                }
-                """.trimIndent()
-            )
-        return compilePackage(builder)
+        val bytes = synchronized(packageLock) {
+            cachedHiddenBrowPackageBytes ?: compilePackageToBytes(createHiddenBrowMaterialBuilder())
+                .also { cachedHiddenBrowPackageBytes = it }
+        }
+        return buildMaterialFromBytes(bytes)
     }
 
     private fun buildEyeAtlasMaterial(): Material {
-        val builder = MaterialBuilder()
-            .platform(MaterialBuilder.Platform.MOBILE)
-            .targetApi(MaterialBuilder.TargetApi.OPENGL)
-            .optimization(MaterialBuilder.Optimization.PERFORMANCE)
-            .name("GloopieEyePbrAtlas")
-            .shading(MaterialBuilder.Shading.LIT)
-            .blending(MaterialBuilder.BlendingMode.MASKED)
-            .maskThreshold(0.3333f)
-            .doubleSided(true)
-            .require(MaterialBuilder.VertexAttribute.UV0)
-            .samplerParameter(
-                MaterialBuilder.SamplerType.SAMPLER_2D,
-                MaterialBuilder.SamplerFormat.FLOAT,
-                MaterialBuilder.ParameterPrecision.DEFAULT,
-                "eyeMap",
-            )
-            .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "uvOffset")
-            .material(
-                """
-                void material(inout MaterialInputs material) {
-                    prepareMaterial(material);
-                    vec2 uv = vec2(getUV0().x, 1.0 - getUV0().y) + materialParams.uvOffset;
-                    vec4 tex = texture(materialParams_eyeMap, uv);
-                    material.baseColor = tex;
-                    material.roughness = 0.15;
-                    material.metallic = 0.0;
-                }
-                """.trimIndent()
-            )
-        return compilePackage(builder)
+        val bytes = synchronized(packageLock) {
+            cachedEyeAtlasPackageBytes ?: compilePackageToBytes(createEyeAtlasMaterialBuilder())
+                .also { cachedEyeAtlasPackageBytes = it }
+        }
+        return buildMaterialFromBytes(bytes)
     }
 
     fun destroy() {
@@ -566,6 +552,9 @@ class FilamentShaderLibrary(private val engine: Engine) {
         activeEyeAtlasInstance = null
         activeBrowMaskedInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
         activeBrowMaskedInstance = null
+        lastAppliedEyeU = Float.NaN
+        lastAppliedEyeV = Float.NaN
+        lastBrowsVisible = null
         activeEyeAtlasTexture?.let { runCatching { engine.destroyTexture(it) } }
         activeEyeAtlasTexture = null
         hiddenBrowInstance?.let { runCatching { engine.destroyMaterialInstance(it) } }
@@ -580,5 +569,122 @@ class FilamentShaderLibrary(private val engine: Engine) {
         eyeAtlasMaterial = null
         browMaskedMaterial = null
         hiddenBrowMaterial = null
+    }
+
+    companion object {
+        private val packageLock = Any()
+
+        @Volatile
+        private var cachedEyeAtlasPackageBytes: ByteArray? = null
+
+        @Volatile
+        private var cachedBrowMaskedPackageBytes: ByteArray? = null
+
+        @Volatile
+        private var cachedHiddenBrowPackageBytes: ByteArray? = null
+
+        /**
+         * Pre-compiles Filament material bytecode on a background thread so UI startup and viewport
+         * transitions never block the Main Thread on `MaterialBuilder.build()`.
+         */
+        fun prewarmEyeAndBrowPackages() {
+            synchronized(packageLock) {
+                if (cachedEyeAtlasPackageBytes == null) {
+                    cachedEyeAtlasPackageBytes = compilePackageToBytes(createEyeAtlasMaterialBuilder())
+                }
+                if (cachedBrowMaskedPackageBytes == null) {
+                    cachedBrowMaskedPackageBytes = compilePackageToBytes(createBrowMaskedMaterialBuilder())
+                }
+                if (cachedHiddenBrowPackageBytes == null) {
+                    cachedHiddenBrowPackageBytes = compilePackageToBytes(createHiddenBrowMaterialBuilder())
+                }
+            }
+        }
+
+        private fun compilePackageToBytes(builder: MaterialBuilder): ByteArray {
+            val pkg = builder.build()
+            check(pkg.isValid) { "Filament MaterialBuilder failed to compile material package." }
+            val buf: ByteBuffer = pkg.buffer.duplicate()
+            val bytes = ByteArray(buf.remaining())
+            buf.get(bytes)
+            return bytes
+        }
+
+        private fun createBrowMaskedMaterialBuilder(): MaterialBuilder =
+            MaterialBuilder()
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(MaterialBuilder.TargetApi.OPENGL)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .name("GloopieBrowUv1Mask")
+                .shading(MaterialBuilder.Shading.LIT)
+                .blending(MaterialBuilder.BlendingMode.MASKED)
+                .maskThreshold(0.5f)
+                .doubleSided(true)
+                .require(MaterialBuilder.VertexAttribute.UV1)
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "uvOffset")
+                .material(
+                    """
+                    void material(inout MaterialInputs material) {
+                        prepareMaterial(material);
+                        vec2 uv1 = vec2(getUV1().x, 1.0 - getUV1().y);
+                        vec2 cell = materialParams.uvOffset;
+                        float inCell = step(cell.x - 0.002, uv1.x) * step(uv1.x, cell.x + 0.502) *
+                                       step(cell.y - 0.002, uv1.y) * step(uv1.y, cell.y + 0.252);
+                        material.baseColor = vec4(0.0, 0.0, 0.0, inCell);
+                        material.roughness = 1.0;
+                        material.metallic = 0.0;
+                        material.reflectance = 0.0;
+                    }
+                    """.trimIndent()
+                )
+
+        private fun createHiddenBrowMaterialBuilder(): MaterialBuilder =
+            MaterialBuilder()
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(MaterialBuilder.TargetApi.OPENGL)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .name("GloopieHiddenBrow")
+                .shading(MaterialBuilder.Shading.UNLIT)
+                .blending(MaterialBuilder.BlendingMode.MASKED)
+                .maskThreshold(0.5f)
+                .material(
+                    """
+                    void material(inout MaterialInputs material) {
+                        prepareMaterial(material);
+                        material.baseColor = vec4(0.0);
+                    }
+                    """.trimIndent()
+                )
+
+        private fun createEyeAtlasMaterialBuilder(): MaterialBuilder =
+            MaterialBuilder()
+                .platform(MaterialBuilder.Platform.MOBILE)
+                .targetApi(MaterialBuilder.TargetApi.OPENGL)
+                .optimization(MaterialBuilder.Optimization.PERFORMANCE)
+                .name("GloopieEyePbrAtlas")
+                .shading(MaterialBuilder.Shading.LIT)
+                .blending(MaterialBuilder.BlendingMode.MASKED)
+                .maskThreshold(0.3333f)
+                .doubleSided(true)
+                .require(MaterialBuilder.VertexAttribute.UV0)
+                .samplerParameter(
+                    MaterialBuilder.SamplerType.SAMPLER_2D,
+                    MaterialBuilder.SamplerFormat.FLOAT,
+                    MaterialBuilder.ParameterPrecision.DEFAULT,
+                    "eyeMap",
+                )
+                .uniformParameter(MaterialBuilder.UniformType.FLOAT2, "uvOffset")
+                .material(
+                    """
+                    void material(inout MaterialInputs material) {
+                        prepareMaterial(material);
+                        vec2 uv = vec2(getUV0().x, 1.0 - getUV0().y) + materialParams.uvOffset;
+                        vec4 tex = texture(materialParams_eyeMap, uv);
+                        material.baseColor = tex;
+                        material.roughness = 0.15;
+                        material.metallic = 0.0;
+                    }
+                    """.trimIndent()
+                )
     }
 }

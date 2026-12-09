@@ -388,6 +388,23 @@ object PoseAndGlbParser {
      * or 4-float `[qx, qy, qz, qw]` direct local quaternion) plus optional live head look-at directly
      * onto [asset]'s Filament `TransformManager` entities BEFORE calling `animator.updateBoneMatrices()`.
      */
+    private val boneOverrideScratch by lazy { BoneOverrideScratch() }
+
+    private class BoneOverrideScratch {
+        val rootWorld = FloatArray(16)
+        val invRootWorld = FloatArray(16)
+        val parentWorld = FloatArray(16)
+        val parentRel = FloatArray(16)
+        val invParentRel = FloatArray(16)
+        val rotChar = FloatArray(16)
+        val temp = FloatArray(16)
+        val localRotMat = FloatArray(16)
+        val localMat = FloatArray(16)
+        val headNeckNeck = FloatArray(3)
+        val headNeckHead = FloatArray(3)
+        val lookMap = LinkedHashMap<String, FloatArray>(4)
+    }
+
     fun applyBoneOverrides(
         engine: Engine,
         asset: FilamentAsset,
@@ -399,32 +416,39 @@ object PoseAndGlbParser {
             return
         }
         val tm = engine.transformManager
-        val rootWorld = FloatArray(16)
+        val s = boneOverrideScratch
         val rootInst = tm.getInstance(asset.root)
         if (rootInst == 0) return
-        tm.getWorldTransform(rootInst, rootWorld)
-        val invRootWorld = FloatArray(16)
-        if (!Matrix.invertM(invRootWorld, 0, rootWorld, 0)) return
+        tm.getWorldTransform(rootInst, s.rootWorld)
+        if (!Matrix.invertM(s.invRootWorld, 0, s.rootWorld, 0)) return
 
         val effectiveMap = if (abs(headLookYawDeg) > 0.1f || abs(headLookPitchDeg) > 0.1f) {
-            val combined = LinkedHashMap<String, FloatArray>(boneOverrides.size + 2)
-            for ((k, v) in boneOverrides) combined[k] = v
-            if (!combined.containsKey("neck") && !combined.containsKey("head")) {
-                combined["neck"] = floatArrayOf(headLookPitchDeg * 0.42f, headLookYawDeg * 0.42f, 0f)
-                combined["head"] = floatArrayOf(headLookPitchDeg * 0.58f, headLookYawDeg * 0.58f, 0f)
+            s.lookMap.clear()
+            for ((k, v) in boneOverrides) s.lookMap[k] = v
+            if (!s.lookMap.containsKey("neck") && !s.lookMap.containsKey("head")) {
+                s.headNeckNeck[0] = headLookPitchDeg * 0.42f
+                s.headNeckNeck[1] = headLookYawDeg * 0.42f
+                s.headNeckNeck[2] = 0f
+                s.headNeckHead[0] = headLookPitchDeg * 0.58f
+                s.headNeckHead[1] = headLookYawDeg * 0.58f
+                s.headNeckHead[2] = 0f
+                s.lookMap["neck"] = s.headNeckNeck
+                s.lookMap["head"] = s.headNeckHead
             }
-            combined
+            s.lookMap
         } else {
             boneOverrides
         }
 
-        val parentWorld = FloatArray(16)
-        val parentRel = FloatArray(16)
-        val invParentRel = FloatArray(16)
-        val rotChar = FloatArray(16)
-        val temp = FloatArray(16)
-        val localRotMat = FloatArray(16)
-        val localMat = FloatArray(16)
+        val rootWorld = s.rootWorld
+        val invRootWorld = s.invRootWorld
+        val parentWorld = s.parentWorld
+        val parentRel = s.parentRel
+        val invParentRel = s.invParentRel
+        val rotChar = s.rotChar
+        val temp = s.temp
+        val localRotMat = s.localRotMat
+        val localMat = s.localMat
 
         for ((boneName, params) in effectiveMap) {
             val entity = asset.getFirstEntityByName(boneName)

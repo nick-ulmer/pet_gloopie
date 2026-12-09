@@ -43,6 +43,9 @@ import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Float3
 import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
@@ -346,8 +349,8 @@ fun FilamentStudioViewport(
         val holder = holderState.value ?: return@LaunchedEffect
         if (holder.isDestroyed) return@LaunchedEffect
         if (playbackConfig.showGrid) {
-            runCatching {
-                val buf = assetCatalog.readAssetBytes("placeholders/prop_grid_reference.glb")
+            runCatchingCancellable {
+                val buf = withContext(Dispatchers.IO) { assetCatalog.readAssetBytes("placeholders/prop_grid_reference.glb") }
                 if (!holder.isDestroyed) {
                     holder.setGridBuffer(buf)
                 }
@@ -363,9 +366,28 @@ fun FilamentStudioViewport(
         if (holder.isDestroyed) return@LaunchedEffect
         val targetPal = pal ?: return@LaunchedEffect
         val t0 = System.currentTimeMillis()
-        runCatching {
-            val buffer = assetCatalog.readPalGlbBytes(targetPal)
-            if (holder.isDestroyed) return@LaunchedEffect
+        runCatchingCancellable {
+            val (buffer, eyeBmp) = withContext(Dispatchers.IO) {
+                val pkgJob = async(Dispatchers.Default) {
+                    FilamentShaderLibrary.prewarmEyeAndBrowPackages()
+                }
+                val buf = assetCatalog.readPalGlbBytes(targetPal)
+                val eyePath = assetCatalog.resolveEyeAtlasPath(targetPal.id)
+                val decodedEye = if (eyePath != null) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inPremultiplied = false }
+                        context.assets.open(eyePath).use { BitmapFactory.decodeStream(it, null, opts) }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                pkgJob.await()
+                buf to decodedEye
+            }
+            if (holder.isDestroyed) {
+                eyeBmp?.recycle()
+                return@LaunchedEffect
+            }
 
             holder.shaderLib.restoreOriginalMaterials(holder.modelViewer.asset)
             holder.shaderLib.clearCapturedMaterials()
@@ -380,15 +402,6 @@ fun FilamentStudioViewport(
             } ?: 0
             holder.resetAnimationClock(idleIdx)
             holder.shaderLib.captureOriginalMaterials(loaded)
-            val eyePath = assetCatalog.resolveEyeAtlasPath(targetPal.id)
-            val eyeBmp = if (eyePath != null) {
-                runCatching {
-                    val opts = BitmapFactory.Options().apply { inPremultiplied = false }
-                    context.assets.open(eyePath).use { BitmapFactory.decodeStream(it, null, opts) }
-                }.getOrNull()
-            } else {
-                null
-            }
             holder.shaderLib.installEyeAtlasMaterial(loaded, eyeBmp)
             eyeBmp?.recycle()
 
@@ -465,9 +478,12 @@ private class StudioViewerHolder(
     private var baseTransform = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private var currentClipIndex = 0
     private var currentClipTimeSec = 0f
+    private var currentClipLoop = true
     private var previousClipIndex = -1
     private var previousClipTimeSec = 0f
+    private var previousClipLoop = true
     private var crossFadeElapsedSec = 0f
+    private var activeCrossFadeDurationSec = 0.28f
     private var turntableAngleDeg = 0f
     private var studioClockSec = 0f
     private var recordClockSec = 0f
@@ -594,6 +610,8 @@ private class StudioViewerHolder(
         }
         previousClipIndex = -1
         previousClipTimeSec = 0f
+        previousClipLoop = true
+        currentClipLoop = true
         crossFadeElapsedSec = 0f
         finishedNotifiedForCurrentPlay = false
     }
@@ -655,12 +673,23 @@ private class StudioViewerHolder(
         if (count > 0) {
             val safeIndex = cfg.selectedClipIndex.coerceIn(0, count - 1)
             if (safeIndex != currentClipIndex) {
+                val prevCompleted = finishedNotifiedForCurrentPlay
+                val prevWasLoop = currentClipLoop
                 previousClipIndex = currentClipIndex
                 previousClipTimeSec = currentClipTimeSec
+                previousClipLoop = prevWasLoop
                 currentClipIndex = safeIndex
                 currentClipTimeSec = 0f
+                currentClipLoop = cfg.loopEnabled
                 crossFadeElapsedSec = 0f
                 finishedNotifiedForCurrentPlay = false
+                activeCrossFadeDurationSec = if (prevCompleted || !prevWasLoop) {
+                    minOf(cfg.crossFadeDurationSec, 0.14f)
+                } else {
+                    cfg.crossFadeDurationSec
+                }
+            } else {
+                currentClipLoop = cfg.loopEnabled
             }
 
             val duration = animator.getAnimationDuration(currentClipIndex).coerceAtLeast(0.05f)
@@ -684,10 +713,16 @@ private class StudioViewerHolder(
 
             animator.applyAnimation(currentClipIndex, currentClipTimeSec)
 
-            if (previousClipIndex in 0 until count && cfg.crossFadeDurationSec > 0.01f && customAnim == null) {
+            if (previousClipIndex in 0 until count && activeCrossFadeDurationSec > 0.01f && customAnim == null) {
                 crossFadeElapsedSec += dtSec
-                if (crossFadeElapsedSec < cfg.crossFadeDurationSec) {
-                    crossFadeAlpha = (crossFadeElapsedSec / cfg.crossFadeDurationSec).coerceIn(0f, 1f)
+                if (crossFadeElapsedSec < activeCrossFadeDurationSec) {
+                    val prevDur = animator.getAnimationDuration(previousClipIndex).coerceAtLeast(0.05f)
+                    previousClipTimeSec = if (previousClipLoop) {
+                        (previousClipTimeSec + dtSec * cfg.playbackSpeed) % prevDur
+                    } else {
+                        (previousClipTimeSec + dtSec * cfg.playbackSpeed).coerceAtMost(prevDur)
+                    }
+                    crossFadeAlpha = (crossFadeElapsedSec / activeCrossFadeDurationSec).coerceIn(0f, 1f)
                     animator.applyCrossFade(previousClipIndex, previousClipTimeSec, crossFadeAlpha)
                 } else {
                     previousClipIndex = -1

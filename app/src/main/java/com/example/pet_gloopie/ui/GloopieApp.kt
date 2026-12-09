@@ -1271,7 +1271,7 @@ private fun PetWorldBottomDock(
                         Slider(
                             value = state.walkSpeedScale,
                             onValueChange = onSetWalkSpeed,
-                            valueRange = 0.30f..2.0f,
+                            valueRange = 0.30f..3.0f,
                         )
                     }
                 }

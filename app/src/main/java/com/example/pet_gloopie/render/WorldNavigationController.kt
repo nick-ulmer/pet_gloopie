@@ -21,7 +21,7 @@ class WorldNavigationController {
     companion object {
         const val ISLAND_MOVE_RADIUS = 6.8f
         const val PAL_WALK_SPEED_MPS = 0.85f
-        const val BASE_PLAYER_WALK_SPEED_MPS = 1.15f
+        const val BASE_PLAYER_WALK_SPEED_MPS = 2.10f
         const val BASE_LOOK_YAW_RAD_PER_PX = 0.0018f
         const val BASE_LOOK_PITCH_RAD_PER_PX = 0.0014f
 
@@ -151,7 +151,7 @@ class WorldNavigationController {
                 val rightX = -cos(playerYawRad)
                 val rightZ = sin(playerYawRad)
 
-                val speed = BASE_PLAYER_WALK_SPEED_MPS * moveSpeedScale.coerceIn(0.25f, 2.5f)
+                val speed = BASE_PLAYER_WALK_SPEED_MPS * moveSpeedScale.coerceIn(0.25f, 3.0f)
                 val vx = (fwdX * moveInputY + rightX * moveInputX) * speed * dtSec
                 val vz = (fwdZ * moveInputY + rightZ * moveInputX) * speed * dtSec
                 val nextX = playerX + vx
@@ -338,18 +338,32 @@ class WorldNavigationController {
 
     /** Matches a ground tap against visible world pickup items within 0.85m. */
     fun findWorldItemNear(hitX: Float, hitZ: Float, nowMs: Long = System.currentTimeMillis()): WorldItemKind? {
-        return WorldItemKind.entries
-            .filter { isWorldItemAvailableOnGround(it, nowMs) }
-            .minByOrNull { hypot(it.homeX - hitX, it.homeZ - hitZ) }
-            ?.takeIf { hypot(it.homeX - hitX, it.homeZ - hitZ) <= 0.85f }
+        var best: WorldItemKind? = null
+        var bestDist = 0.85f
+        for (kind in WorldItemKind.entries) {
+            if (!isWorldItemAvailableOnGround(kind, nowMs)) continue
+            val d = hypot(kind.homeX - hitX, kind.homeZ - hitZ)
+            if (d <= bestDist) {
+                bestDist = d
+                best = kind
+            }
+        }
+        return best
     }
 
     /** Finds the nearest available pickup item to the 1P/3P player within [maxDist]. */
     fun findNearestItemToPlayer(maxDist: Float = 1.55f, nowMs: Long = System.currentTimeMillis()): WorldItemKind? {
-        return WorldItemKind.entries
-            .filter { isWorldItemAvailableOnGround(it, nowMs) }
-            .minByOrNull { hypot(it.homeX - playerX, it.homeZ - playerZ) }
-            ?.takeIf { hypot(it.homeX - playerX, it.homeZ - playerZ) <= maxDist }
+        var best: WorldItemKind? = null
+        var bestDist = maxDist
+        for (kind in WorldItemKind.entries) {
+            if (!isWorldItemAvailableOnGround(kind, nowMs)) continue
+            val d = hypot(kind.homeX - playerX, kind.homeZ - playerZ)
+            if (d <= bestDist) {
+                bestDist = d
+                best = kind
+            }
+        }
+        return best
     }
 
     /** Finds nearest station (`Bed`, `Cushion`, `Pool`) to the 1P/3P player within [maxDist]. */
